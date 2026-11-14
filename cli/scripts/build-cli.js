@@ -148,6 +148,64 @@ function assertRequiredApiArtifacts(cliAppDir) {
   }
 }
 
+// Runtime state that must never ship in the npm tarball.
+//
+// npm scans a published version before it becomes installable, and a binary
+// SQLite database or rendered dashboard pages make that review slower and
+// noisier. `next build` runs under a throw-away HOME (`.build-home`), which the
+// workspace-root tracing copies into the standalone output together with the
+// build-time DB and its migration backups; the running server also writes
+// `route-cache` pages under the dist dir. Both are pruned here so the tarball
+// carries only what a user needs.
+const PUBLISH_JUNK_DIR_NAMES = new Set([".build-home", ".trouter", "route-cache", "data-home"]);
+const PUBLISH_JUNK_FILE_PATTERNS = [/\.sqlite(-wal|-shm)?$/i, /\.log$/i];
+
+function prunePublishJunk(rootDir, distDirName) {
+  let removedDirs = 0;
+  let removedFiles = 0;
+
+  const walk = (dir, depth) => {
+    if (depth > 8) return;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === "node_modules" || entry.name === ".git") continue;
+        if (PUBLISH_JUNK_DIR_NAMES.has(entry.name)) {
+          try {
+            fs.rmSync(full, { recursive: true, force: true });
+            removedDirs += 1;
+          } catch {}
+          continue;
+        }
+        walk(full, depth + 1);
+      } else if (PUBLISH_JUNK_FILE_PATTERNS.some((re) => re.test(entry.name))) {
+        try {
+          fs.rmSync(full, { force: true });
+          removedFiles += 1;
+        } catch {}
+      }
+    }
+  };
+
+  walk(rootDir, 0);
+  // Runtime caches can also live directly under the dist dir.
+  const runtimeCache = path.join(rootDir, distDirName, "cache");
+  if (fs.existsSync(runtimeCache)) {
+    try {
+      fs.rmSync(runtimeCache, { recursive: true, force: true });
+      removedDirs += 1;
+    } catch {}
+  }
+
+  return { removedDirs, removedFiles };
+}
+
 function buildCliPackage() {
   console.log("📦 Building T Router CLI package with Next.js...\n");
 
@@ -342,6 +400,15 @@ function buildCliPackage() {
     process.exit(1);
   }
 
+  // Step 9: keep runtime state out of the published tarball.
+  console.log("9️⃣  Pruning runtime state from the package...");
+  const pruned = prunePublishJunk(cliAppDir, buildDistDirName);
+  if (pruned.removedDirs || pruned.removedFiles) {
+    console.log(`✅ Pruned ${pruned.removedDirs} state dir(s) and ${pruned.removedFiles} state file(s)\n`);
+  } else {
+    console.log("✅ Nothing to prune\n");
+  }
+
   console.log("✨ CLI package build completed!");
   console.log(`📁 Output: ${cliAppDir}`);
 
@@ -358,6 +425,7 @@ module.exports = {
   assertRequiredApiArtifacts,
   copyStandaloneBuild,
   mergeServerArtifacts,
+  prunePublishJunk,
 };
 
 if (require.main === module) {

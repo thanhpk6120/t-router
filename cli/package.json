@@ -27,8 +27,9 @@
     "dev": "nodemon -I --watch cli.js --watch src --watch hooks --ext js,json cli.js",
     "build": "node scripts/build-cli.js",
     "build:tray-arm64": "node scripts/buildTrayArm64.js",
-    "pack:cli": "node scripts/build-cli.js && npm pack --pack-destination ..",
-    "publish:cli": "node scripts/build-cli.js && npm publish --access public --ignore-scripts",
+    "pack:cli": "node scripts/build-cli.js && node scripts/verify-package.js && npm pack --pack-destination ..",
+    "publish:cli": "node scripts/build-cli.js && node scripts/verify-package.js && npm publish --access public --ignore-scripts",
+    "verify:package": "node scripts/verify-package.js",
     "postinstall": "node hooks/postinstall.js",
     "prepublishOnly": "npm run build"
   },
