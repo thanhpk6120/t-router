@@ -5,7 +5,7 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
-## 0.5.119-pro.26-t.12 (2026-11-15)
+## 0.5.119-pro.26-t.13 (2026-11-15)
 
 ### Proxy routing is per-provider and never silently leaves a configured proxy
 
