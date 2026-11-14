@@ -56,6 +56,40 @@ export function bareModelId(value) {
 }
 
 /**
+ * Canonical model address for selection comparison.
+ *
+ * A custom provider node is addressable two ways: by its user-facing prefix
+ * (`td/DeepSeek-V4-Pro`) and by its routable node id
+ * (`anthropic-compatible-chat-<uuid>/DeepSeek-V4-Pro`). The dashboard saves a
+ * combo member in the node-id form (combos are normalized on write), while the
+ * picker renders custom-node chips under the prefix — so a raw string compare
+ * reported an already-selected model as unselected, and clicking it appended a
+ * second form instead of removing the stored one.
+ *
+ * The prefix resolves to its node id only when exactly one node owns it; an
+ * unknown or ambiguous prefix (two nodes reusing a prefix) is returned
+ * unchanged, matching the save-time normalizer that refuses to guess. Anything
+ * without a slash (combo names, bare aliases, provider ids) is returned as-is.
+ *
+ * @param {string} value - model address as stored or as rendered by the picker
+ * @param {Array} providerNodes - [{ id, prefix, ... }] from /api/provider-nodes
+ * @returns {string} the canonical address to compare
+ */
+export function canonicalModelValue(value, providerNodes = []) {
+  if (typeof value !== "string" || !value) return value;
+  const slash = value.indexOf("/");
+  if (slash <= 0) return value;
+  const providerPart = value.slice(0, slash);
+  const rest = value.slice(slash + 1);
+  const nodes = asArray(providerNodes).filter(Boolean);
+  // Already routable — the id form is canonical.
+  if (nodes.some((node) => node.id === providerPart)) return value;
+  const byPrefix = nodes.filter((node) => node.prefix && node.prefix === providerPart);
+  if (byPrefix.length === 1) return `${byPrefix[0].id}/${rest}`;
+  return value;
+}
+
+/**
  * The allowlist the picker must honour, per provider.
  *
  * Only the FIRST active connection of a provider counts. That is the row the

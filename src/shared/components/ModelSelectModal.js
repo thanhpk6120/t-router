@@ -2,7 +2,7 @@
 
 import { applyQoderModelNames } from "@/shared/utils/providerCustomModels";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useCallback } from "react";
 import PropTypes from "prop-types";
 import Modal from "./Modal";
 import ProviderIcon from "./ProviderIcon";
@@ -19,6 +19,7 @@ import {
   bareModelId,
   servedIdsFor,
   catalogFor,
+  canonicalModelValue,
 } from "@/shared/utils/selectableModels";
 import { normalizeModelRows } from "@/shared/utils/modelRows";
 
@@ -196,6 +197,40 @@ export default function ModelSelectModal({
   const [providerNodes, setProviderNodes] = useState([]);
   const [customModels, setCustomModels] = useState([]);
   const [disabledModels, setDisabledModels] = useState({});
+
+  // Selection identity. A combo stores its members in the routable node-id form
+  // (`anthropic-compatible-chat-<uuid>/model`), while this picker renders a
+  // custom node's chips under its user-facing prefix (`td/model`). Comparing raw
+  // strings therefore reported already-selected models as unselected, and a
+  // click on such a chip appended a second form instead of removing the stored
+  // one. Compare canonical addresses instead (canonicalModelValue resolves a
+  // unique prefix to its node id; it never guesses an ambiguous one).
+  const canonicalSelected = useMemo(
+    () => new Set((addedModelValues || []).map((value) => canonicalModelValue(value, providerNodes))),
+    [addedModelValues, providerNodes],
+  );
+  // Canonical address -> the string the parent actually stores, so deselect
+  // removes the stored entry rather than the rendered form.
+  const storedValueByCanonical = useMemo(() => {
+    const map = new Map();
+    for (const value of addedModelValues || []) {
+      const key = canonicalModelValue(value, providerNodes);
+      if (!map.has(key)) map.set(key, value);
+    }
+    return map;
+  }, [addedModelValues, providerNodes]);
+  const isAddedValue = useCallback(
+    (value) => canonicalSelected.has(canonicalModelValue(value, providerNodes)),
+    [canonicalSelected, providerNodes],
+  );
+  const withStoredValue = useCallback(
+    (model) => {
+      const value = model?.value || model?.name || model;
+      const stored = storedValueByCanonical.get(canonicalModelValue(value, providerNodes));
+      return stored !== undefined && stored !== value ? { ...model, value: stored } : model;
+    },
+    [storedValueByCanonical, providerNodes],
+  );
   // Providers that own no connection row still have a real catalog: the
   // /models route serves it for those ids, so the picker must ask for them too.
   // Kind-filtered the same way the group memo does it, or a media picker would
@@ -610,8 +645,8 @@ export default function ModelSelectModal({
   // above is the primary guard; this is the backstop for registry/alias rows.
   const label = (model) => String(model?.name || model?.value || model?.id || "");
   const sortModels = (models) => {
-    const added = models.filter(m => addedModelValues.includes(m.value)).sort((a, b) => label(a).localeCompare(label(b)));
-    const rest = models.filter(m => !addedModelValues.includes(m.value)).sort((a, b) => label(a).localeCompare(label(b)));
+    const added = models.filter(m => isAddedValue(m.value)).sort((a, b) => label(a).localeCompare(label(b)));
+    const rest = models.filter(m => !isAddedValue(m.value)).sort((a, b) => label(a).localeCompare(label(b)));
     return [...added, ...rest];
   };
 
@@ -654,7 +689,7 @@ export default function ModelSelectModal({
     });
 
     return filtered;
-  }, [groupedModels, parsedQuery, addedModelValues, allowProviderWildcard]);
+  }, [groupedModels, parsedQuery, isAddedValue, allowProviderWildcard]);
 
   // Visible models available for batch actions (excluding placeholders)
   const visibleModels = useMemo(() => {
@@ -670,12 +705,12 @@ export default function ModelSelectModal({
   }, [filteredGroups]);
 
   const visibleUnadded = useMemo(() => {
-    return visibleModels.filter((m) => !addedModelValues.includes(m.value));
-  }, [visibleModels, addedModelValues]);
+    return visibleModels.filter((m) => !isAddedValue(m.value));
+  }, [visibleModels, isAddedValue]);
 
   const visibleAdded = useMemo(() => {
-    return visibleModels.filter((m) => addedModelValues.includes(m.value));
-  }, [visibleModels, addedModelValues]);
+    return visibleModels.filter((m) => isAddedValue(m.value));
+  }, [visibleModels, isAddedValue]);
 
   const handleSelectAllVisible = () => {
     if (visibleUnadded.length === 0) return;
@@ -689,18 +724,22 @@ export default function ModelSelectModal({
   const handleDeselectAllVisible = () => {
     if (visibleAdded.length === 0) return;
     if (onDeselectBatch) {
-      onDeselectBatch(visibleAdded);
+      // Same stored-value rule as the single click: a batch deselect must remove
+      // the addresses the parent holds, not the rendered prefix forms.
+      onDeselectBatch(visibleAdded.map(withStoredValue));
     } else if (onDeselect) {
-      visibleAdded.forEach((model) => onDeselect(model));
+      visibleAdded.forEach((model) => onDeselect(withStoredValue(model)));
     }
   };
 
   const handleSelect = (model) => {
     const value = model?.value || model?.name || model;
-    const isAdded = addedModelValues.includes(value);
+    const isAdded = isAddedValue(value);
 
     if (isAdded && onDeselect) {
-      onDeselect(model);
+      // The stored form may differ from the rendered one (node id vs prefix);
+      // hand the parent the string it actually holds so its list removes.
+      onDeselect(withStoredValue(model));
     } else {
       onSelect(model);
     }
@@ -829,13 +868,13 @@ export default function ModelSelectModal({
                       px-2 py-1 rounded-xl text-xs font-medium transition-all border hover:cursor-pointer flex items-center gap-1
                       ${isSelected
                         ? "bg-primary text-white border-primary"
-                        : addedModelValues.includes(combo.name)
+                        : isAddedValue(combo.name)
                           ? "bg-primary border-primary text-white hover:bg-primary-hover"
                           : "bg-surface border-border text-text-main hover:border-primary/50 hover:bg-primary/5"
                       }
                     `}
                   >
-                    {addedModelValues.includes(combo.name) && (
+                    {isAddedValue(combo.name) && (
                       <span className="material-symbols-outlined leading-none" style={{ fontSize: "10px" }}>check</span>
                     )}
                     {combo.name}
@@ -849,7 +888,7 @@ export default function ModelSelectModal({
         {/* Provider models */}
         {Object.entries(filteredGroups).map(([providerId, group]) => {
           const wildcardValue = `${group.alias || providerId}/*`;
-          const isWildcardAdded = allowProviderWildcard && addedModelValues.includes(wildcardValue);
+          const isWildcardAdded = allowProviderWildcard && isAddedValue(wildcardValue);
 
           return (
             <div key={providerId}>
@@ -893,7 +932,10 @@ export default function ModelSelectModal({
 
             <div className="flex flex-wrap gap-1.5">
               {group.models.map((model) => {
-                const isSelected = selectedModel === model.value;
+                // Single-select parents store the same address the combo picker
+                // does (node id), while this row renders the node prefix.
+                const isSelected = Boolean(selectedModel) &&
+                  canonicalModelValue(selectedModel, providerNodes) === canonicalModelValue(model.value, providerNodes);
                 const isPlaceholder = model.isPlaceholder;
                 return (
                   <button
@@ -906,14 +948,14 @@ export default function ModelSelectModal({
                         ? "border-dashed border-border text-text-muted hover:border-primary/50 hover:text-primary bg-surface italic"
                         : isSelected
                           ? "bg-primary text-white border-primary"
-                          : addedModelValues.includes(model.value)
+                          : isAddedValue(model.value)
                             ? "bg-primary border-primary text-white hover:bg-primary-hover"
                             : "bg-surface border-border text-text-main hover:border-primary/50 hover:bg-primary/5"
                       }
                     `}
                   >
                     <span className="flex items-center gap-1">
-                      {addedModelValues.includes(model.value) && !isPlaceholder && (
+                      {isAddedValue(model.value) && !isPlaceholder && (
                         <span className="material-symbols-outlined leading-none" style={{ fontSize: "10px" }}>check</span>
                       )}
                       {isPlaceholder ? (

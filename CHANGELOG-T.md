@@ -3,7 +3,9 @@
 This changelog records all updates, enhancements, and releases specific to **T Router**.
 Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for clean 3-way git merges from upstream repositories.
 
-## 0.5.119-pro.26-t.11 (2026-11-15)
+---
+
+## 0.5.119-pro.26-t.12 (2026-11-15)
 
 ### Proxy routing is per-provider and never silently leaves a configured proxy
 
@@ -19,6 +21,12 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 - **Credentials and model ids stay with their provider** (`src/sse/services/auth.js`): removed the "auto-fall back to any active custom provider" branch that sent one vendor's API key to another vendor's endpoint while keeping the original model id — the cause of an upstream `404 model_not_found` after a long retry, and of a credential disclosed to a third-party host. A live node that simply has no active account now reports "No active credentials" so the combo advances to its next member.
 - **Model resolution** (`src/sse/services/model.js`): a stale node id now resolves to the same-upstream node instead of the first active custom node, and connection rows are read only once the id is provably stale, so the hot path for live nodes is unchanged.
 - **Tests** (`tests/unit/custom-node-fallback.test.js`, new): locks the rule for an existing node, a matching upstream, no match, an unknown upstream, family separation and junk input; the `key-access` and `sticky-random` fixtures gained the readers model/auth now consult.
+
+### Model picker shows the tick on already-selected models
+
+- **One selection identity** (`src/shared/utils/selectableModels.js`, `src/shared/components/ModelSelectModal.js`): a combo member is stored in the routable node-id form (`anthropic-compatible-chat-<uuid>/model`), while the picker renders a custom node's chips under its user-facing prefix (`td/model`). The picker compared raw strings, so already-selected models rendered unticked and clicking one appended a duplicate instead of removing the stored entry. Selection now compares canonical addresses (`canonicalModelValue` resolves a unique node prefix to its id and refuses to guess an ambiguous one), for chip ticks, the selected count, Select All / Deselect All, provider wildcard and the single-select highlight used by the CLI tool cards.
+- **Deselect removes what is stored** (`src/shared/components/ModelSelectModal.js`): single click, batch and Deselect All hand the parent the stored address, not the rendered prefix form, so the parent's list actually removes the entry. Because every picker (Combos, Vision/Capacity Adapter, Key Access allow list, Prompt Injection model scopes, CLI tool cards, Endpoint page, Media combo) uses this one component, the fix applies everywhere.
+- **Tests** (`tests/unit/model-select-selection-identity.test.js`, new): locks the canonical resolver (prefix→node id, both forms equal, node id untouched, ambiguous prefix refused, junk input) and guards the picker against regressing to a raw `includes` comparison.
 
 ---
 
