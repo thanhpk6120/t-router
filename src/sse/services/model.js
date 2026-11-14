@@ -4,6 +4,7 @@ import { getDisabledModels } from "@/lib/disabledModelsDb";
 import { getProviderAlias, ALIAS_TO_ID, FREE_PROVIDERS, resolveProviderId } from "@/shared/constants/providers";
 import { parseModel as parseModelCore, resolveModelAliasFromMap, getModelInfoCore } from "open-sse/services/model.js";
 import REGISTRY from "open-sse/providers/registry/index.js";
+import { resolveSameUpstreamNode } from "@/lib/network/customNodeFallback";
 
 // Local provider alias overrides (HMR-friendly, applied on top of open-sse map)
 const LOCAL_PROVIDER_ALIASES = {
@@ -63,19 +64,33 @@ export async function getModelInfo(modelStr) {
       }
     }
 
-    // Fallback for stale/deleted custom node IDs in modelStr (e.g. openai-compatible-chat-<old-uuid>/<model>)
-    if (parsed.provider?.startsWith("openai-compatible-chat-")) {
-      const openaiNodes = await getProviderNodes({ type: "openai-compatible" });
-      const exists = openaiNodes.some((n) => n.id === parsed.provider);
-      if (!exists && openaiNodes.length > 0) {
-        return { provider: openaiNodes[0].id, model: parsed.model };
-      }
-    }
-    if (parsed.provider?.startsWith("anthropic-compatible-chat-")) {
-      const anthropicNodes = await getProviderNodes({ type: "anthropic-compatible" });
-      const exists = anthropicNodes.some((n) => n.id === parsed.provider);
-      if (!exists && anthropicNodes.length > 0) {
-        return { provider: anthropicNodes[0].id, model: parsed.model };
+    // Stale/deleted custom node ids in modelStr (e.g.
+    // openai-compatible-chat-<old-uuid>/<model>): recover ONLY onto the node
+    // that serves the same upstream. Routing to "the first active custom node"
+    // sent the model id to an unrelated vendor — upstream 404 model_not_found,
+    // with that vendor's key. Unknown upstream ⇒ keep the id so the caller
+    // reports "No active credentials" instead of guessing.
+    const staleFamilyPrefix = parsed.provider?.startsWith("openai-compatible-chat-")
+      ? "openai-compatible-chat-"
+      : (parsed.provider?.startsWith("anthropic-compatible-chat-")
+        ? "anthropic-compatible-chat-"
+        : (parsed.provider?.startsWith("custom-") ? "custom-" : null));
+    if (staleFamilyPrefix) {
+      const allNodes = await getProviderNodes().catch(() => []);
+      // A node that still exists needs no recovery — and must never borrow
+      // another provider's account. Read the (larger) connection table only
+      // once the id is provably stale.
+      if (!allNodes.some((n) => n?.id === parsed.provider)) {
+        const allConns = await getProviderConnections().catch(() => []);
+        const sameUpstreamNode = resolveSameUpstreamNode({
+          staleProviderId: parsed.provider,
+          nodes: allNodes,
+          connections: allConns,
+          nodeIdPrefix: staleFamilyPrefix,
+        });
+        if (sameUpstreamNode) {
+          return { provider: sameUpstreamNode.id, model: parsed.model };
+        }
       }
     }
 

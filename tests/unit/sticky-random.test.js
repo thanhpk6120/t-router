@@ -41,6 +41,8 @@ vi.mock("@/lib/localDb", () => ({
   getSettings: vi.fn(async () => ({ fallbackStrategy: "sticky-random", providerStrategies: {} })),
   validateApiKey: vi.fn(async () => true),
   getProxyPools: vi.fn(async () => []),
+  // auth.js reads the node list only for stale custom-provider recovery.
+  getProviderNodes: vi.fn(async () => []),
 }));
 
 vi.mock("@/lib/network/connectionProxy", () => ({

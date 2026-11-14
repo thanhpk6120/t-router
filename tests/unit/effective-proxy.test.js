@@ -110,6 +110,19 @@ describe("resolveProviderEffectiveProxy — auth.js precedence", () => {
     expect(d.proxied).toBe(false);
   });
 
+  it("an explicit Direct pick wins over a stray rotation strategy", () => {
+    // rotateStrategy alone (left over from a connection strategy or an old
+    // edit) must not turn an explicitly-direct provider into a proxied badge:
+    // auth.js never reaches its rotation branch when proxyPoolId is set.
+    const d = resolveProviderEffectiveProxy(
+      { proxyPoolId: "direct", rotateStrategy: "round-robin" },
+      POOLS,
+      "prov",
+    );
+    expect(d.proxied).toBe(false);
+    expect(d.poolId).toBeNull();
+  });
+
   it("carries rotateLink through so the UI can show 'rotates its own exit'", () => {
     const d = resolveProviderEffectiveProxy({ proxyPoolId: "p-xoay" }, POOLS, "prov");
     expect(d.rotateLink).toBe(true);

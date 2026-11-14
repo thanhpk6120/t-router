@@ -97,6 +97,11 @@ export function resolveProviderEffectiveProxy(override = {}, allPools = [], prov
       : null;
 
   if (explicitPoolId) {
+    // An explicit Direct pick is authoritative: it is the operator saying this
+    // provider leaves over the local interface. Falling through to the rotation
+    // branch below would paint a proxy badge over traffic that auth.js sends
+    // direct (auth.js returns the direct config before the rotation check).
+    if (explicitPoolId === "direct") return emptyProxyDescriptor();
     const pool = allPools.find((p) => p?.id === explicitPoolId);
     if (isUsablePool(pool)) {
       return descriptorFor(pool, [pool], "none", "provider-override");

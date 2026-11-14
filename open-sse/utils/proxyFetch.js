@@ -720,7 +720,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
         }
         if (isProxyActive && proxyOptions?.directActive === false) {
           throw tagProxyFailure(
-            new Error(`[ProxyFetch] Proxy failed and Direct connection is disabled in Proxy Pools. Refusing direct bypass to prevent IP leak: ${proxyError.message}`),
+            new Error(`[ProxyFetch] Proxy failed and this provider is configured for proxies only. Refusing direct bypass to prevent IP leak: ${proxyError.message}`),
             { directDisabled: true, reason: proxyError.message },
           );
         }
@@ -731,7 +731,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     // No proxy resolved
     if (isProxyActive && proxyOptions?.directActive === false) {
       throw tagProxyFailure(
-        new Error(`[ProxyFetch] Proxy is enabled for provider but none resolved, and Direct connection is disabled in Proxy Pools. Refusing direct MITM bypass to prevent IP leak.`),
+        new Error(`[ProxyFetch] Proxy is enabled for provider but none resolved; this provider never falls back to direct. Refusing direct MITM bypass to prevent IP leak.`),
         { directDisabled: true, reason: "proxy enabled but none resolved" },
       );
     }
@@ -953,16 +953,30 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     }
     if (isProxyActive && proxyOptions?.directActive === false) {
       throw tagProxyFailure(
-        new Error(`[ProxyFetch] All ${candidateList.length} active proxies failed and Direct connection is disabled in Proxy Pools. Refusing direct fallback to prevent IP leak: ${lastError?.message || `HTTP ${lastResponse?.status}`}`),
+        new Error(`[ProxyFetch] All ${candidateList.length} configured proxies failed; this provider never falls back to direct. Refusing direct fallback to prevent IP leak: ${lastError?.message || `HTTP ${lastResponse?.status}`}`),
         { directDisabled: true, candidateCount: candidateList.length, reason: lastError?.message || (lastResponse?.status ? `HTTP ${lastResponse.status}` : "all proxies failed") },
       );
     }
 
-    console.warn(`[ProxyFetch] All ${candidateList.length} active proxies failed, falling back to active Direct connection: ${lastError?.message || `HTTP ${lastResponse?.status}`}`);
+    // The provider configured proxies, so a direct request is NOT a legitimate
+    // rescue: it would silently swap the exit IP the operator chose. Operator
+    // rule: "only the configured proxies". Refuse instead of leaking.
+    //
+    // The only remaining direct fallback below is the env-proxy case
+    // (`https_proxy` set globally, no provider-level intent), where direct was
+    // always the documented best-effort path.
+    if (isProxyActive) {
+      const reason = lastError?.message || (lastResponse?.status ? `HTTP ${lastResponse.status}` : "all proxies failed");
+      throw tagProxyFailure(
+        new Error(`[ProxyFetch] All ${candidateList.length} configured proxies failed; this provider never falls back to a direct connection: ${reason}`),
+        { candidateCount: candidateList.length, reason },
+      );
+    }
+    console.warn(`[ProxyFetch] All ${candidateList.length} environment proxies failed, falling back to direct: ${lastError?.message || `HTTP ${lastResponse?.status}`}`);
     const directRes = await fetchWithTlsFallback(url, options, null, forceFreshSocket);
-    // Proxies were configured and every one failed, so this request left over
-    // the real IP. Record it as direct WITH the reason — the dashboard must not
-    // claim proxy coverage the request did not get.
+    // No provider-level proxy intent (env proxy only) and every proxy failed:
+    // this request left over the real IP. Record it as direct WITH the reason —
+    // the dashboard must not claim proxy coverage the request did not get.
     return tagProxyUsed(directRes, {
       proxied: false,
       fallbackDirect: true,
@@ -988,12 +1002,12 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
   }
   if (isProxyActive && proxyOptions?.directActive === false) {
     throw tagProxyFailure(
-      new Error("[ProxyFetch] Proxy is enabled for provider but none resolved, and Direct connection is disabled in Proxy Pools. Refusing direct request to prevent IP leak."),
+      new Error("[ProxyFetch] Proxy is enabled for provider but none resolved; this provider never falls back to direct. Refusing direct request to prevent IP leak."),
       { directDisabled: true, reason: "proxy enabled but none resolved" },
     );
   }
 
-  // Provider does not use proxy (or Direct connection is active) — use native fetch directly
+  // Provider has no proxy configured — the local interface is the intent, so use native fetch
   const directRes = await fetchWithTlsFallback(url, options, null, forceFreshSocket);
   return tagProxyUsed(directRes, { proxied: false, direct: true });
 }

@@ -3,6 +3,23 @@
 This changelog records all updates, enhancements, and releases specific to **T Router**.
 Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for clean 3-way git merges from upstream repositories.
 
+## 0.5.119-pro.26-t.11 (2026-11-15)
+
+### Proxy routing is per-provider and never silently leaves a configured proxy
+
+- **Direct-pool toggle no longer rewrites provider intent** (`src/lib/network/connectionProxy.js`): dropped `isDirectProxyActive` from routing entirely. `directActive` is now derived from the provider's own configuration — a provider with a pool, relay or legacy proxy gets `directActive: false`, a provider with no proxy gets `directActive: true`. The global "Direct" pool switch only decides whether Direct is offered in the picker, so providers without a proxy always leave over the local interface, even while Direct is switched off.
+- **No automatic proxy adoption** (`src/lib/network/connectionProxy.js`): removed the `if (!directActive)` branch that assigned an arbitrary active pool to every provider with no proxy while Direct was disabled. A provider that never selected a pool is never proxied.
+- **No direct fallback for proxied providers** (`open-sse/utils/proxyFetch.js`): when every configured proxy fails, the request now fails closed with a tagged error instead of quietly switching to the direct IP. Only the global env-proxy path (`HTTP_PROXY` set with no provider-level intent) keeps its documented best-effort direct fallback, and the refusal messages now describe provider intent instead of the removed Direct-pool switch.
+- **Explicit Direct wins** (`src/lib/network/connectionProxy.js`, `src/lib/network/effectiveProxy.js`): a provider pinned to Direct is decided before the pool `isActive` gate (a switched-off Direct pool no longer turns it into "proxy intended but unresolved"), and the dashboard descriptor no longer paints a rotation badge over an explicitly-direct provider that still carries a stray `rotateStrategy`.
+- **Tests** (`tests/unit/proxy-rotator-fallback.test.js`, `tests/unit/effective-proxy.test.js`): rewritten for the new contract — explicit Direct stays direct, a provider with no proxy stays direct while the Direct pool is off, a pool-configured provider never allows direct, a requested-but-unresolved pool refuses direct, and a pool that fails with `directActive` unset still refuses the direct fallback.
+
+### Stale custom-node recovery no longer crosses providers
+
+- **Same-upstream rule** (`src/lib/network/customNodeFallback.js`, new): recovery from a deleted or recreated custom node id (`openai-compatible-chat-<uuid>`, `anthropic-compatible-chat-<uuid>`, `custom-<uuid>`) is allowed only onto a node that serves the same `baseUrl`, proven from the surviving connection rows. Unknown upstream means refuse, never guess.
+- **Credentials and model ids stay with their provider** (`src/sse/services/auth.js`): removed the "auto-fall back to any active custom provider" branch that sent one vendor's API key to another vendor's endpoint while keeping the original model id — the cause of an upstream `404 model_not_found` after a long retry, and of a credential disclosed to a third-party host. A live node that simply has no active account now reports "No active credentials" so the combo advances to its next member.
+- **Model resolution** (`src/sse/services/model.js`): a stale node id now resolves to the same-upstream node instead of the first active custom node, and connection rows are read only once the id is provably stale, so the hot path for live nodes is unchanged.
+- **Tests** (`tests/unit/custom-node-fallback.test.js`, new): locks the rule for an existing node, a matching upstream, no match, an unknown upstream, family separation and junk input; the `key-access` and `sticky-random` fixtures gained the readers model/auth now consult.
+
 ---
 
 ## 0.5.119-pro.26-t.10 (2026-11-14)

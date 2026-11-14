@@ -3,12 +3,10 @@ import { exitRange, markBadRange, isBadRange, getBadRanges, clearBadRanges, setK
 
 const mockGetProxyPools = vi.fn(async () => []);
 const mockGetProxyPoolById = vi.fn();
-const mockIsDirectProxyActive = vi.fn(async () => false);
 
 vi.mock("@/models", () => ({
   getProxyPoolById: (...args) => mockGetProxyPoolById(...args),
   getProxyPools: (...args) => mockGetProxyPools(...args),
-  isDirectProxyActive: (...args) => mockIsDirectProxyActive(...args),
 }));
 
 import { resolveRotationPoolIds, resolveConnectionProxyConfig, pickProxyPoolId } from "../../src/lib/network/connectionProxy.js";
@@ -89,42 +87,74 @@ describe("resolveRotationPoolIds & pickProxyPoolId RotatingFirst ordering", () =
   });
 });
 
-describe("resolveConnectionProxyConfig with Direct disabled", () => {
+describe("resolveConnectionProxyConfig — per-provider proxy intent", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockIsDirectProxyActive.mockResolvedValue(false);
   });
 
-  it("never includes 'direct' in candidateProxies", async () => {
+  it("an explicit Direct pick stays direct and never adopts another pool", async () => {
     const directPool = { id: "direct", name: "Direct Connection", proxyUrl: "direct", isActive: true };
     const realPool = { id: "p1", name: "Proxy 1", proxyUrl: "http://1.1.1.1:8080", isActive: true };
     mockGetProxyPoolById.mockResolvedValue(directPool);
     mockGetProxyPools.mockResolvedValue([directPool, realPool]);
 
     const res = await resolveConnectionProxyConfig({ proxyPoolId: "direct" });
-    expect(res.candidateProxies).not.toBeNull();
-    for (const c of res.candidateProxies) {
-      expect(c.id).not.toBe("direct");
-      expect(c.proxyUrl).not.toBe("direct");
-    }
+    expect(res.source).toBe("direct");
+    expect(res.isDirect).toBe(true);
+    expect(res.directActive).toBe(true);
+    expect(res.proxyIntended).toBe(true);
+    expect(res.candidateProxies).toBeNull();
   });
 
-  it("automatically adopts active real proxies when directActive is false and pool was direct or empty", async () => {
-    const realRotPool = { id: "rot-p1", name: "Rotating Proxy", proxyUrl: "http://2.2.2.2:8080", rotateLink: "http://rot", isActive: true };
-    const realStaticPool = { id: "static-p1", name: "Static Proxy", proxyUrl: "http://3.3.3.3:8080", isActive: true };
+  it("an explicit Direct pick still goes direct when the Direct pool is switched off", async () => {
+    // The toggle only governs whether Direct is offered in the picker; a
+    // provider already pinned to Direct must not be turned into "proxy
+    // intended but unresolved", which would block the request.
+    const directPool = { id: "direct", name: "Direct Connection", proxyUrl: "direct", isActive: false };
+    mockGetProxyPoolById.mockResolvedValue(directPool);
+    mockGetProxyPools.mockResolvedValue([directPool]);
+
+    const res = await resolveConnectionProxyConfig({ proxyPoolId: "direct" });
+    expect(res.source).toBe("direct");
+    expect(res.directActive).toBe(true);
+    expect(res.proxyIntended).toBe(true);
+  });
+
+  it("a provider with no proxy configured stays direct even when the Direct pool is off", async () => {
+    // The Direct pool is inactive and other pools exist, but nothing was
+    // selected for this provider: it must leave over the local interface
+    // rather than borrow an unrelated pool.
     mockGetProxyPools.mockResolvedValue([
       { id: "direct", proxyUrl: "direct", isActive: false },
-      realStaticPool,
-      realRotPool,
+      { id: "rot-p1", name: "Rotating Proxy", proxyUrl: "http://2.2.2.2:8080", rotateLink: "http://rot", isActive: true },
     ]);
 
-    // Request with no proxy configured or direct disabled
-    const res = await resolveConnectionProxyConfig({ proxyPoolId: "" });
-    expect(res.connectionProxyEnabled).toBe(true);
-    // RotatingFirst: rotating proxy must be chosen as primary!
-    expect(res.proxyPoolId).toBe("rot-p1");
-    expect(res.candidateProxies.map((c) => c.id)).toEqual(["rot-p1", "static-p1"]);
-    expect(res.candidateProxies.map((c) => c.id)).toEqual(["rot-p1", "static-p1"]);
+    const res = await resolveConnectionProxyConfig({ proxyPoolId: "", proxyIntended: false });
+    expect(res.source).toBe("none");
+    expect(res.directActive).toBe(true);
+    expect(res.proxyIntended).toBe(false);
+    expect(res.candidateProxies).toBeFalsy();
+  });
+
+  it("a pool-configured provider never allows direct fallback", async () => {
+    const pool = { id: "p2", name: "US", proxyUrl: "http://3.3.3.3:8080", isActive: true };
+    mockGetProxyPoolById.mockResolvedValue(pool);
+    mockGetProxyPools.mockResolvedValue([pool]);
+
+    const res = await resolveConnectionProxyConfig({ proxyPoolId: "p2" });
+    expect(res.proxyIntended).toBe(true);
+    expect(res.directActive).toBe(false);
+    expect(res.candidateProxies.map((c) => c.id)).toEqual(["p2"]);
+  });
+
+  it("a requested pool that no longer resolves refuses direct instead of substituting one", async () => {
+    mockGetProxyPoolById.mockResolvedValue(null);
+    mockGetProxyPools.mockResolvedValue([]);
+
+    const res = await resolveConnectionProxyConfig({ proxyPoolId: "gone", proxyIntended: true });
+    expect(res.source).toBe("none");
+    expect(res.proxyIntended).toBe(true);
+    expect(res.directActive).toBe(false);
   });
 
   it("filters candidateProxies according to proxySource (static vs rotating)", async () => {
@@ -239,6 +269,33 @@ describe("proxyAwareFetch Multi-Proxy Fallback & Bad Range avoidance", () => {
       await expect(
         proxyAwareFetch("https://api.example.com/v1/chat", { method: "POST" }, proxyOptions)
       ).rejects.toThrow(/Refusing direct fallback to prevent IP leak/);
+    } finally {
+      globalThis.fetch = originalGlobalFetch;
+    }
+  });
+
+  it("never falls back to direct when the provider configured proxies, even if directActive is unset", async () => {
+    // Regression: directActive used to be seeded from the global Direct pool
+    // toggle. With Direct switched on, a proxied provider received
+    // directActive:true and a failed pool silently left over the real IP.
+    const originalGlobalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => {
+      throw new Error("Proxy connection timeout");
+    });
+
+    try {
+      const proxyOptions = {
+        proxyIntended: true,
+        // directActive deliberately absent: proxy intent alone must be enough.
+        candidateProxies: [
+          { proxyUrl: "http://127.0.0.1:9001", id: "p1" },
+          { proxyUrl: "http://127.0.0.1:9002", id: "p2" },
+        ],
+      };
+
+      await expect(
+        proxyAwareFetch("https://api.example.com/v1/chat", { method: "POST" }, proxyOptions)
+      ).rejects.toThrow(/never falls back to a direct connection/);
     } finally {
       globalThis.fetch = originalGlobalFetch;
     }

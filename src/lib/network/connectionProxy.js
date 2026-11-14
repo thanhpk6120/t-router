@@ -1,4 +1,4 @@
-import { getProxyPoolById, getProxyPools, isDirectProxyActive } from "@/models";
+import { getProxyPoolById, getProxyPools } from "@/models";
 
 // Safely normalize any value into a trimmed string.
 function normalizeString(value) {
@@ -216,7 +216,6 @@ export async function resolveConnectionProxyConfig(
   try {
     const legacy = normalizeLegacyProxy(providerSpecificData);
 
-    const directActive = typeof isDirectProxyActive === "function" ? await isDirectProxyActive().catch(() => true) : true;
     let poolStrictProxy = false;
 
     const proxyIntended = Boolean(
@@ -242,6 +241,29 @@ export async function resolveConnectionProxyConfig(
 
       poolStrictProxy = proxyPool?.strictProxy === true;
 
+      // An explicit Direct selection IS the provider's proxy intent: it must
+      // leave over the local interface whether or not the Direct pool is
+      // switched on (the toggle only governs whether Direct is offered in the
+      // picker). It never adopts another pool as a stand-in — and it must be
+      // decided BEFORE the isActive gate, which would otherwise turn a
+      // switched-off Direct pool into "proxy intended but unresolved" and
+      // block the provider.
+      if (proxyPoolId === "direct" || proxyPool?.id === "direct" || proxyPool?.type === "direct" || proxyPool?.proxyUrl === "direct") {
+        return {
+          source: "direct",
+          proxyPoolId: "direct",
+          proxyPool,
+          connectionProxyEnabled: false,
+          connectionProxyUrl: "",
+          connectionNoProxy: noProxy,
+          strictProxy: false,
+          isDirect: true,
+          directActive: true,
+          proxyIntended: true,
+          candidateProxies: null,
+        };
+      }
+
       if (isValidPool) {
         const proxySource = providerSpecificData?.proxySource || "both";
         const allActivePools = typeof getProxyPools === "function" ? await getProxyPools({ isActive: true }).catch(() => []) : [];
@@ -257,44 +279,6 @@ export async function resolveConnectionProxyConfig(
         }
 
         const candidateProxies = buildCandidateProxies(proxyPool, otherPools, proxySource);
-
-        if (proxyPool.id === "direct" || proxyPool.type === "direct" || proxyPool.proxyUrl === "direct") {
-          // If direct is active, direct is primary with other pools as candidates
-          if (directActive) {
-            return {
-              source: "direct",
-              proxyPoolId: "direct",
-              proxyPool,
-              connectionProxyEnabled: false,
-              connectionProxyUrl: "",
-              connectionNoProxy: noProxy,
-              strictProxy: false,
-              isDirect: true,
-              directActive: true,
-              proxyIntended: true,
-              candidateProxies: candidateProxies.length > 0 ? candidateProxies : null,
-            };
-          }
-          // Direct connection is disabled by user: fallback to active real proxies
-          if (candidateProxies.length > 0) {
-            const firstReal = candidateProxies[0];
-            return {
-              source: firstReal.vercelRelayUrl ? (firstReal.type || "relay") : "pool",
-              proxyPoolId: firstReal.id,
-              proxyPool: firstReal.proxyPool || proxyPool,
-              connectionProxyEnabled: !firstReal.vercelRelayUrl,
-              connectionProxyUrl: firstReal.proxyUrl,
-              connectionNoProxy: firstReal.noProxy,
-              strictProxy: firstReal.strictProxy,
-              vercelRelayUrl: firstReal.vercelRelayUrl || "",
-              isDirect: false,
-              directActive: false,
-              proxyIntended: true,
-              candidateProxies,
-            };
-          }
-        }
-
         /**
          * Vercel/Cloudflare/Deno/Netlify relay proxies use base URL rewriting
          * instead of HTTP_PROXY environment variables.
@@ -309,7 +293,7 @@ export async function resolveConnectionProxyConfig(
             connectionNoProxy: noProxy,
             strictProxy: proxyPool.strictProxy === true,
             vercelRelayUrl: proxyUrl,
-            directActive,
+            directActive: false,
             proxyIntended: true,
             candidateProxies: candidateProxies.length > 0 ? candidateProxies : null,
           };
@@ -326,48 +310,13 @@ export async function resolveConnectionProxyConfig(
           connectionProxyUrl: proxyUrl,
           connectionNoProxy: noProxy,
           strictProxy: proxyPool.strictProxy === true,
-          directActive,
+          directActive: false,
           proxyIntended: true,
           candidateProxies: candidateProxies.length > 0 ? candidateProxies : null,
         };
       }
     }
 
-    // If Direct is disabled (!directActive) and no valid proxy was resolved yet,
-    // auto-adopt active real proxies from Proxy Pools to prevent 502 IP leak failures.
-    if (!directActive) {
-      const allActive = await getProxyPools({ isActive: true }).catch(() => []);
-      const proxySource = providerSpecificData?.proxySource || "both";
-      let realActive = allActive.filter((p) => p && p.id !== "direct" && p.proxyUrl !== "direct");
-      if (proxySource === "static") {
-        realActive = realActive.filter((p) => !p.rotateLink && !p.rotateUrl);
-      } else if (proxySource === "rotating") {
-        realActive = realActive.filter((p) => p.rotateLink || p.rotateUrl);
-      }
-      if (Array.isArray(providerSpecificData?.providerProxyPoolIds) && providerSpecificData.providerProxyPoolIds.length > 0) {
-        const allowed = new Set(providerSpecificData.providerProxyPoolIds);
-        const subset = realActive.filter((p) => allowed.has(p.id));
-        if (subset.length > 0) realActive = subset;
-      }
-      if (realActive.length > 0) {
-        const candidates = buildCandidateProxies(null, realActive, proxySource);
-          const primary = candidates[0];
-          return {
-            source: primary.vercelRelayUrl ? (primary.type || "relay") : "pool",
-            proxyPoolId: primary.id,
-            proxyPool: primary.proxyPool,
-            connectionProxyEnabled: !primary.vercelRelayUrl,
-            connectionProxyUrl: primary.proxyUrl,
-            connectionNoProxy: primary.noProxy,
-            strictProxy: primary.strictProxy,
-            vercelRelayUrl: primary.vercelRelayUrl || "",
-            isDirect: false,
-            directActive: false,
-            proxyIntended: true,
-            candidateProxies: candidates,
-          };
-        }
-      }
     /**
      * -----------------------------
      * Legacy Proxy Fallback
@@ -384,7 +333,7 @@ export async function resolveConnectionProxyConfig(
         proxyPool: null,
 
         strictProxy: poolStrictProxy,
-        directActive,
+        directActive: false,
         proxyIntended: true,
         ...legacy,
       };
@@ -402,7 +351,10 @@ export async function resolveConnectionProxyConfig(
       proxyPool: null,
 
       strictProxy: poolStrictProxy,
-      directActive,
+      // A pool was requested but could not be resolved (inactive or gone):
+      // direct is not a substitute for it. Only a provider with no proxy
+      // intent at all may leave over the local interface.
+      directActive: !proxyIntended,
       proxyIntended,
       ...legacy,
     };

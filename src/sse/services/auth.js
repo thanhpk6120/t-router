@@ -1,4 +1,5 @@
-import { getProviderConnections, validateApiKey, updateProviderConnection, getSettings, getProxyPools, getProxyPoolById } from "@/lib/localDb";
+import { getProviderConnections, validateApiKey, updateProviderConnection, getSettings, getProxyPools, getProxyPoolById, getProviderNodes } from "@/lib/localDb";
+import { resolveSameUpstreamNode } from "@/lib/network/customNodeFallback";
 import { triggerBackgroundRotate } from "open-sse/utils/proxyFetch.js";
 import { resolveConnectionProxyConfig, pickProxyPoolId, resolveRotationPoolIds } from "@/lib/network/connectionProxy";
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil, connectionHealthTier, pickWindowedLru, shouldStampUnavailable, lastUsedOverlay, stampLastUsedOverlay } from "open-sse/services/accountFallback.js";
@@ -233,15 +234,33 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     log.debug("AUTH", `${provider} | total connections: ${connections.length}, excludeIds: ${excludeSet.size > 0 ? [...excludeSet].join(",") : "none"}, model: ${model || "any"}`);
 
     if (connections.length === 0) {
-      if (providerId?.startsWith("openai-compatible-chat-") || providerId?.startsWith("anthropic-compatible-chat-") || providerId?.startsWith("custom-")) {
-        const familyPrefix = providerId.startsWith("openai-compatible-chat-")
-          ? "openai-compatible-chat-"
-          : (providerId.startsWith("anthropic-compatible-chat-") ? "anthropic-compatible-chat-" : "custom-");
-        const allActive = await getProviderConnections({ isActive: true });
-        const fallbackConns = allActive.filter(c => c.provider?.startsWith(familyPrefix));
-        if (fallbackConns.length > 0) {
-          log.warn("AUTH", `Custom provider ${providerId} has no active credentials, auto-falling back to active custom provider: ${fallbackConns[0].provider}`);
-          connections = fallbackConns;
+      const familyPrefix = providerId?.startsWith("openai-compatible-chat-")
+        ? "openai-compatible-chat-"
+        : (providerId?.startsWith("anthropic-compatible-chat-")
+          ? "anthropic-compatible-chat-"
+          : (providerId?.startsWith("custom-") ? "custom-" : null));
+      if (familyPrefix) {
+        // A deleted/recreated node id can still arrive from a saved combo or a
+        // long-lived session. Recover ONLY onto a node that serves the same
+        // upstream: borrowing an unrelated vendor's account sent this model id
+        // to the wrong host with the wrong key (upstream 404 model_not_found,
+        // plus a credential disclosed to a third party).
+        const [allNodes, allConns] = await Promise.all([
+          getProviderNodes().catch(() => []),
+          getProviderConnections().catch(() => []),
+        ]);
+        const sameUpstreamNode = resolveSameUpstreamNode({
+          staleProviderId: providerId,
+          nodes: allNodes,
+          connections: allConns,
+          nodeIdPrefix: familyPrefix,
+        });
+        const borrowed = sameUpstreamNode
+          ? allConns.filter(c => c?.provider === sameUpstreamNode.id && c.isActive !== false && c.isActive !== 0)
+          : [];
+        if (borrowed.length > 0) {
+          log.warn("AUTH", `Stale custom provider ${providerId} serves the same upstream as ${sameUpstreamNode.id}; using its active account`);
+          connections = borrowed;
         }
       }
     }
