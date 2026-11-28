@@ -423,4 +423,19 @@ describe("connect run()", () => {
     expect(lines.some((l) => l.startsWith("❌ OpenAI Codex CLI"))).toBe(true);
     expect(lines.some((l) => l.includes("Claude Code"))).toBe(true);
   });
+
+  it("fails fast without regenerating when an existing key with keyName is legacy-hashed (key: null)", async () => {
+    const json = (body) => Promise.resolve(new Response(JSON.stringify(body), {
+      status: 200, headers: { "content-type": "application/json", "set-cookie": "auth_token=t; Path=/" },
+    }));
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((url) => {
+      const u = String(url);
+      if (u.endsWith("/api/auth/login")) return json({ success: true });
+      if (u.endsWith("/api/keys")) return json({ keys: [{ id: "legacy-1", name: `cli-${os.hostname()}`, key: null, isHashed: true, isActive: true }] });
+      return json({});
+    });
+    await expect(connect.run(["http://gw.test", "--password", "x", "--tools", "claude"])).rejects.toThrow(/legacy-hashed/);
+    const mutatingCalls = fetchSpy.mock.calls.filter(([, init]) => init?.method === "PUT" || init?.method === "POST");
+    expect(mutatingCalls.some(([u]) => String(u).includes("/api/keys"))).toBe(false);
+  });
 });

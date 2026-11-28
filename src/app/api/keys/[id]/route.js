@@ -3,7 +3,7 @@ import { deleteApiKey, getApiKeyById, getApiKeyByKey, getApiKeys, updateApiKey, 
 import { getKeyLimitUsage } from "@/lib/keyRateLimiter.js";
 import { validateKeyAccessInput } from "@/shared/utils/keyAccess.js";
 import { generateApiKeyWithMachine, prefixOfStandardKey, validateCustomKey } from "@/shared/utils/apiKey";
-import { toMaskedApiKeyRecord } from "@/shared/utils/maskApiKey.js";
+import { toDashboardApiKeyRecord } from "@/shared/utils/maskApiKey.js";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
 
 // GET /api/keys/[id] - Get single key
@@ -27,7 +27,7 @@ export async function GET(request, { params }) {
       ...getKeyLimitUsage(id),
       tpmUsed: savedLimits?.tpm ? await getKeyUsageInWindow(key.key, 1 / 60) : 0,
     };
-    return NextResponse.json({ key: toMaskedApiKeyRecord(key) });
+    return NextResponse.json({ key: toDashboardApiKeyRecord(key) });
   } catch (error) {
     console.log("Error fetching key:", error);
     return NextResponse.json({ error: "Failed to fetch key" }, { status: 500 });
@@ -149,9 +149,9 @@ export async function PUT(request, { params }) {
     // plaintext is disclosed ONCE in `key` (the field the dashboard modal
     // reads), mirroring POST 201. A read-only PUT (no value change) never
     // carries a full value; the stored hash is never echoed.
-    const masked = toMaskedApiKeyRecord(updated);
-    if (newPlaintext) masked.key = newPlaintext;
-    return NextResponse.json({ key: masked });
+    const formatted = toDashboardApiKeyRecord(updated);
+    if (newPlaintext) formatted.key = newPlaintext;
+    return NextResponse.json({ key: formatted });
   } catch (error) {
     console.log("Error updating key:", error);
     // opt13 M-I7: same race backstop as POST — DB unique violations 400.

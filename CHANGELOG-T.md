@@ -5,6 +5,11 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.5.123-pro.31-t.4 (2026-11-29)
+
+- Fixed `/dashboard/endpoint` API key display and copy regression (`apiKeysRepo.js` one-way hashing + `toMaskedApiKeyRecord` stripping `.key`): added `toDashboardApiKeyRecord` for authenticated `/api/keys` dashboard reads (including `/api/keys/[id]/reset`), stored new/updated keys retrievably while preserving backward-compatible verification for legacy `sha256:...` rows, and filtered legacy `key: null` records safely across CLI tools, Media Providers, Prompt Injection Tester, and CLI `connect`/menu flows.
+- Fixed `useCopyToClipboard` on non-HTTPS LAN origins (`window.isSecureContext === false`) with synchronous `execCommand("copy")`, unmount safety (`mountedRef` + timer cleanup), and restored i18n view-later translations across all locales.
+
 ## 0.5.123-pro.31-t.2 (2026-11-28)
 
 - Fixed T-Router dashboard logos (`Sidebar`, `ProviderTopology`, `Navigation`) restoring native branding and removed stale `/logo-pro-v3.png` / welcome popup regressions.

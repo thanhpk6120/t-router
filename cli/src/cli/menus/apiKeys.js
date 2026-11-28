@@ -6,6 +6,11 @@ const { showMenuWithBack } = require("../utils/menuHelper");
 const { copyToClipboard } = require("../utils/clipboard");
 const { getEndpoint } = require("../utils/endpoint");
 
+const getMaskedKey = (key) => (
+  key.keyMasked ||
+  (key.key ? maskKey(key.key) : (key.last4 ? `********${key.last4}` : "********"))
+);
+
 /**
  * Display API keys list with formatted output
  * @param {Array} keys - Array of API key objects
@@ -27,7 +32,7 @@ function displayApiKeys(keys, port) {
       console.log("│                                                          │");
       console.log(`│  ${index + 1}. ${key.name}${" ".repeat(52 - String(index + 1).length - key.name.length)}│`);
       
-      const maskedKey = maskKey(key.key);
+      const maskedKey = getMaskedKey(key);
       console.log(`│     Key: ${maskedKey}${" ".repeat(47 - maskedKey.length)}│`);
       
       const created = formatDate(key.createdAt);
@@ -103,7 +108,7 @@ async function handleViewFullKey(key) {
   console.log("\n🔍 Full API Key");
   console.log("─".repeat(30));
   console.log(`Name: ${key.name}`);
-  console.log(`Key: ${key.key}`);
+  console.log(`Key: ${key.key || `${getMaskedKey(key)} (legacy hashed — regenerate on /dashboard/endpoint to view)`}`);
   console.log(`ID: ${key.id}`);
   console.log(`Created: ${formatDate(key.createdAt)}`);
   
@@ -121,6 +126,11 @@ async function handleViewFullKey(key) {
  * @param {Object} key - API key object
  */
 async function handleCopyKey(key) {
+  if (!key.key) {
+    showStatus(`Key "${key.name}" is legacy-hashed and cannot be copied — regenerate it on /dashboard/endpoint first`, "error");
+    await pause();
+    return;
+  }
   if (copyToClipboard(key.key)) {
     showStatus(`Key "${key.name}" copied to clipboard!`, "success");
   } else {
@@ -137,7 +147,7 @@ async function handleCopyKey(key) {
 async function handleDeleteKey(key) {
   console.log(`\n⚠️  Delete API Key: ${key.name}`);
   console.log("─".repeat(30));
-  console.log(`Key: ${maskKey(key.key)}`);
+  console.log(`Key: ${getMaskedKey(key)}`);
   console.log(`Created: ${formatDate(key.createdAt)}`);
   
   const confirmed = await confirm("\nAre you sure you want to delete this key?");
@@ -172,7 +182,7 @@ async function showKeyActions(key, port, breadcrumb = []) {
   await showMenuWithBack({
     title: `🔑 ${key.name}`,
     breadcrumb: [...breadcrumb, key.name],
-    headerContent: `Name: ${key.name}\nKey: ${key.key}\nEndpoint: ${endpoint}`,
+    headerContent: `Name: ${key.name}\nKey: ${key.key || `${getMaskedKey(key)} (legacy hashed)`}\nEndpoint: ${endpoint}`,
     items: [
       {
         label: "Copy to Clipboard",
@@ -215,7 +225,7 @@ async function showApiKeysMenu(port, breadcrumb = []) {
       }
       return { items: result.data.keys || [] };
     },
-    formatItem: (key) => `${key.name} (${maskKey(key.key)})`,
+    formatItem: (key) => `${key.name} (${getMaskedKey(key)})`,
     onSelect: async (key) => {
       await showKeyActions(key, port, breadcrumb);
     },

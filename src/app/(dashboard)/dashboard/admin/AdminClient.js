@@ -273,7 +273,7 @@ export default function AdminClient() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ regenerate: true }),
         });
-        setNotice(`Key "${key.name}" regenerated. The new value is NOT shown anywhere (masked-only reads). Update your clients from the Endpoint page, which shows the one-time value on creation only.`);
+        setNotice(`Key "${key.name}" regenerated. Copy or view the updated value from the Endpoint & Keys page.`);
       } else if (kind === "reset-usage") {
         await fetchJson(`/api/keys/${key.id}/reset`, { method: "POST" });
         setNotice(`Usage counter reset for "${key.name}".`);
@@ -401,7 +401,7 @@ export default function AdminClient() {
         </div>
       </Card>
 
-      <Card title="Key management" subtitle="Masked values only." icon="key">
+      <Card title="Key management" subtitle="Masked values here; view or copy full keys on the Endpoint page." icon="key">
         {keys.length === 0 ? (
           <p className="text-sm text-text-muted">{loading ? "Loading…" : "No API keys yet. Create one on the Endpoint and Keys page."}</p>
         ) : (
@@ -446,7 +446,7 @@ export default function AdminClient() {
                           <Button variant="outline" size="xs" loading={busy === `reset-usage-${k.id}`} onClick={() => keyAction(k, "reset-usage")} disabled={!k.quota}>Reset usage</Button>
                           <Button
                             variant="outline" size="xs"
-                            onClick={() => setPendingKey({ key: k, kind: "regenerate", title: "Regenerate this key?", message: `This replaces the value of "${k.name}". The new value is NOT shown anywhere. Key reads are masked-only, so update your clients right away from the Endpoint page flow. The old value stops working immediately.` })}
+                            onClick={() => setPendingKey({ key: k, kind: "regenerate", title: "Regenerate this key?", message: `This replaces the value of "${k.name}". The old value stops working immediately. View or copy the new value from the Endpoint page.` })}
                           >
                             Regenerate
                           </Button>

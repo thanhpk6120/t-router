@@ -861,7 +861,7 @@ export default function APIPageClient({ machineId }) {
   const handleRegenerateKey = (key) => {
     setConfirmState({
       title: "Regenerate API Key",
-      message: `Regenerate API key "${key.name}"?\n\nKey lama akan langsung tidak berlaku. Key baru akan ditampilkan sekali untuk dicopy.\n\nPerubahan yang belum disimpan di form ini akan hilang.`,
+      message: `Regenerate API key "${key.name}"?\n\nKey lama akan langsung tidak berlaku. Key baru akan ditampilkan untuk dicopy dan dapat dilihat/dicopy kembali dari daftar API Keys.\n\nPerubahan yang belum disimpan di form ini akan hilang.`,
       onConfirm: async () => {
         setConfirmState(null);
         closeEditModal();
@@ -1016,8 +1016,9 @@ export default function APIPageClient({ machineId }) {
     }
   };
 
-  const maskKey = (fullKey) => {
-    if (!fullKey || fullKey.length <= 10) return fullKey || "";
+  const maskKey = (fullKey, fallbackMasked = null) => {
+    if (!fullKey) return fallbackMasked || "••••••••";
+    if (fullKey.length <= 10) return fullKey;
     return fullKey.slice(0, 6) + "•".repeat(fullKey.length - 10) + fullKey.slice(-4);
   };
 
@@ -1443,27 +1444,38 @@ export default function APIPageClient({ machineId }) {
                   <p className="text-sm font-medium">{key.name}</p>
                   <div className="flex items-center gap-2 mt-1 min-w-0 flex-wrap">
                     <code className="text-xs text-text-muted font-mono break-all min-w-0">
-                      {visibleKeys.has(key.id) ? key.key : maskKey(key.key)}
+                      {key.key
+                        ? (visibleKeys.has(key.id) ? key.key : maskKey(key.key, key.keyMasked))
+                        : (key.keyMasked || (key.last4 ? `••••••••${key.last4}` : "••••••••"))}
                     </code>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        onClick={() => toggleKeyVisibility(key.id)}
-                        className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
-                        title={visibleKeys.has(key.id) ? "Hide key" : "Show key"}
-                      >
-                        <span className="material-symbols-outlined text-[14px]">
-                          {visibleKeys.has(key.id) ? "visibility_off" : "visibility"}
-                        </span>
-                      </button>
-                      <button
-                        onClick={() => copy(key.key, key.id)}
-                        className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
-                      >
-                        <span className="material-symbols-outlined text-[14px]">
-                          {copied === key.id ? "check" : "content_copy"}
-                        </span>
-                      </button>
-                    </div>
+                    {key.key ? (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => toggleKeyVisibility(key.id)}
+                          className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
+                          title={visibleKeys.has(key.id) ? "Hide key" : "Show key"}
+                        >
+                          <span className="material-symbols-outlined text-[14px]">
+                            {visibleKeys.has(key.id) ? "visibility_off" : "visibility"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => copy(key.key, key.id)}
+                          className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
+                          title={copied === key.id ? "Copied!" : "Copy API key"}
+                        >
+                          <span className="material-symbols-outlined text-[14px]">
+                            {copied === key.id ? "check" : "content_copy"}
+                          </span>
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                        Hashed key — regenerate in Edit to view or copy
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-text-muted mt-1">
                     Created {new Date(key.createdAt).toLocaleDateString()}
@@ -1791,32 +1803,45 @@ export default function APIPageClient({ machineId }) {
               <span className="text-sm text-text-main">Key value</span>
               <div className="mt-2 flex items-center gap-2 min-w-0 flex-wrap">
                 <code className="text-xs text-text-muted font-mono break-all min-w-0">
-                  {visibleKeys.has(editTarget.id) ? editTarget.key : maskKey(editTarget.key)}
+                  {editTarget.key
+                    ? (visibleKeys.has(editTarget.id) ? editTarget.key : maskKey(editTarget.key, editTarget.keyMasked))
+                    : (editTarget.keyMasked || (editTarget.last4 ? `••••••••${editTarget.last4}` : "••••••••"))}
                 </code>
                 <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    onClick={() => toggleKeyVisibility(editTarget.id)}
-                    className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
-                    title={visibleKeys.has(editTarget.id) ? "Hide key" : "Show key"}
-                  >
-                    <span className="material-symbols-outlined text-[14px]">
-                      {visibleKeys.has(editTarget.id) ? "visibility_off" : "visibility"}
-                    </span>
-                  </button>
-                  <button
-                    onClick={() => copy(editTarget.key, editTarget.id)}
-                    className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
-                  >
-                    <span className="material-symbols-outlined text-[14px]">
-                      {copied === editTarget.id ? "check" : "content_copy"}
-                    </span>
-                  </button>
+                  {editTarget.key && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => toggleKeyVisibility(editTarget.id)}
+                        className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
+                        title={visibleKeys.has(editTarget.id) ? "Hide key" : "Show key"}
+                      >
+                        <span className="material-symbols-outlined text-[14px]">
+                          {visibleKeys.has(editTarget.id) ? "visibility_off" : "visibility"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copy(editTarget.key, editTarget.id)}
+                        className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
+                        title={copied === editTarget.id ? "Copied!" : "Copy API key"}
+                      >
+                        <span className="material-symbols-outlined text-[14px]">
+                          {copied === editTarget.id ? "check" : "content_copy"}
+                        </span>
+                      </button>
+                    </>
+                  )}
                   <Button size="sm" variant="outline" icon="refresh" onClick={() => handleRegenerateKey(editTarget)}>
                     Regenerate
                   </Button>
                 </div>
               </div>
-              <span className="mt-1 block text-[11px] text-text-muted">Regenerate replaces the value immediately (old value dies at once) and shows the new value once for copying.</span>
+              <span className="mt-1 block text-[11px] text-text-muted">
+                {editTarget.key
+                  ? "Regenerate replaces the value immediately (old value dies at once) and shows the new value for copying."
+                  : "This legacy key is one-way hashed and cannot be viewed or copied. Click Regenerate or Set Custom Key below to replace it with a viewable key."}
+              </span>
             </div>
             <div>
               <Input
@@ -1854,7 +1879,7 @@ export default function APIPageClient({ machineId }) {
               Save this key now!
             </p>
             <p className="text-sm text-yellow-700 dark:text-yellow-300">
-              This is the only time you will see this key. Store it securely.
+              Store this key securely. You can view or copy it later from the API Keys list.
             </p>
           </div>
           <div className="flex gap-2">

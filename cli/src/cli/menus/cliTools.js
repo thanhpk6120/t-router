@@ -29,7 +29,7 @@ const CLAUDE_MODEL_TYPES = [
 async function getFirstApiKey() {
   const result = await api.getApiKeys();
   const keys = result.success ? (result.data.keys || []) : [];
-  return keys.length > 0 ? keys[0].key : null;
+  return keys.find((k) => k?.isActive !== false && k?.key)?.key || null;
 }
 
 // ─── Claude Code ──────────────────────────────────────────────────────────────

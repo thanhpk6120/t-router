@@ -18,13 +18,18 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], cloudEnabl
     return subscribeKeyPresets(sync);
   }, []);
 
+  const usableApiKeys = useMemo(
+    () => apiKeys.filter((k) => k?.key),
+    [apiKeys]
+  );
+
   const options = useMemo(
     () => [
-      ...apiKeys.map((k) => ({ value: k.key, label: k.key })),
+      ...usableApiKeys.map((k) => ({ value: k.key, label: k.key })),
       ...savedKeys.map((p) => ({ value: `saved:${p.name}`, label: p.key, url: p.key, saved: true })),
       { value: CUSTOM_VALUE, label: "Custom...", url: "" },
     ],
-    [apiKeys, savedKeys]
+    [usableApiKeys, savedKeys]
   );
 
   // Derive the active option from value — no sync effects needed when the parent updates it
@@ -33,8 +38,8 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], cloudEnabl
   const inputValue = customMode ? customInput : (value || "");
   const isSaved = typeof mode === "string" && mode.startsWith("saved:");
   const isCustom = mode === CUSTOM_VALUE;
-  const canSave = isCustom && (value || "").trim().length > 0 && !apiKeys.some((k) => k.key === value);
-  const noKeys = apiKeys.length === 0 && savedKeys.length === 0 && !customMode && !value;
+  const canSave = isCustom && (value || "").trim().length > 0 && !usableApiKeys.some((k) => k.key === value);
+  const noKeys = usableApiKeys.length === 0 && savedKeys.length === 0 && !customMode && !value;
 
   const handleSelect = (e) => {
     const next = e.target.value;

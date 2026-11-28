@@ -43,3 +43,22 @@ export function toMaskedApiKeyRecord(record) {
   const { key, ...rest } = record;
   return { ...rest, keyMasked: maskApiKey(key), last4: last4OfApiKey(key) };
 }
+
+/**
+ * Format a key record for authenticated dashboard `/api/keys` responses.
+ * Returns `key` for retrievable plaintext keys so view/copy works, while
+ * never leaking a stored `sha256:...` digest into `key` (`key: null, isHashed: true`).
+ */
+export function toDashboardApiKeyRecord(record) {
+  if (!record || typeof record !== "object") return record;
+  const raw = typeof record.key === "string" ? record.key.trim() : "";
+  const hashed = raw.startsWith("sha256:");
+  const { key, ...rest } = record;
+  return {
+    ...rest,
+    key: hashed ? null : (key || null),
+    keyMasked: maskApiKey(key),
+    last4: last4OfApiKey(key),
+    ...(hashed ? { isHashed: true } : {}),
+  };
+}

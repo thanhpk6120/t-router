@@ -142,7 +142,8 @@ export function InjectionTester() {
       try {
         const r = await fetch("/api/keys");
         const d = await r.json();
-        const list = Array.isArray(d?.keys) ? d.keys : Array.isArray(d) ? d : [];
+        const rawList = Array.isArray(d?.keys) ? d.keys : Array.isArray(d) ? d : [];
+        const list = rawList.filter((k) => k?.key);
         setKeys(list);
         if (list.length) setKeyId(list[0].id);
       } catch { /* the selects just stay empty */ }

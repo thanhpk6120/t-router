@@ -5,7 +5,7 @@ import { recordQuotaPressure } from "@/lib/trustEvents.js";
 import { getKeyLimitUsage } from "@/lib/keyRateLimiter.js";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
 import { validateCustomKey } from "@/shared/utils/apiKey";
-import { maskApiKey, toMaskedApiKeyRecord } from "@/shared/utils/maskApiKey.js";
+import { maskApiKey, toDashboardApiKeyRecord } from "@/shared/utils/maskApiKey.js";
 import { MAX_BULK_IMPORT_ITEMS } from "@/lib/oauth/bulkImport";
 
 export const dynamic = "force-dynamic";
@@ -43,7 +43,7 @@ export async function GET() {
     // (admission passes the presented raw key). Per-key usage display for
     // hashed keys needs usage attribution by key id/hash — follow-up work,
     // not a silent change: do not "fix" this by echoing plaintext here.
-    return NextResponse.json({ keys: keys.map(toMaskedApiKeyRecord) });
+    return NextResponse.json({ keys: keys.map(toDashboardApiKeyRecord) });
   } catch (error) {
     console.log("Error fetching keys:", error);
     return NextResponse.json({ error: "Failed to fetch keys" }, { status: 500 });

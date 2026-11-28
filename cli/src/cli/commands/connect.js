@@ -178,7 +178,12 @@ async function getOrCreateApiKey(server, cookie, keyName) {
   if (list.status !== 200) throw new Error(`Failed to list API keys (${list.status}): ${list.data?.error || ""}`);
   const keys = (list.data?.keys || []).filter((k) => k.isActive !== false);
   const existing = keys.find((k) => k.name === keyName);
-  if (existing) return { key: existing.key, created: false };
+  if (existing) {
+    if (existing.key) return { key: existing.key, created: false };
+    throw new Error(
+      `Existing API key "${keyName}" is legacy-hashed and cannot be retrieved. Regenerate it on /dashboard/endpoint or pass --api-key <key>.`
+    );
+  }
 
   const created = await request(`${server}/api/keys`, { method: "POST", cookie, body: { name: keyName } });
   if (created.status !== 201 || !created.data?.key) {

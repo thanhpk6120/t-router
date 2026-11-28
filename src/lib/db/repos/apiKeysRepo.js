@@ -6,21 +6,6 @@ import { KEY_ACCESS_UNRESTRICTED } from "@/shared/constants/keyAccess.js";
 import { invalidateModelsListCache } from "@/sse/services/modelsListCache.js";
 import { isInternalApiToken } from "@/lib/auth/internalToken.js";
 
-// Audit item 3 — lazy migration: the live DB stores router keys in
-// PLAINTEXT today. On the first successful validation of a still-plaintext
-// row, replace the stored value with its hash IN PLACE (same id, same
-// name, same access/expiry). The UPDATE is guarded by `AND key = ?` so a
-// concurrent migration cannot clobber it, and any failure is swallowed:
-// migration must never fail a validation that already succeeded.
-function migrateStoredKeyToHash(db, row) {
-  try {
-    const hashed = hashApiKey(row.key);
-    const res = db.run(`UPDATE apiKeys SET key = ? WHERE id = ? AND key = ?`, [hashed, row.id, row.key]);
-    if ((res?.changes ?? 0) > 0) return { ...row, key: hashed };
-  } catch {}
-  return null;
-}
-
 function rowToKey(row) {
   if (!row) return null;
   return {
@@ -59,22 +44,22 @@ export async function getApiKeyById(id) {
 }
 
 // Used by the /v1 handlers to read the presented key's access settings.
-// Audit item 3: matches BOTH stored formats. (1) Hashed rows: indexed
-// lookup by hashApiKey(presented), then a constant-time digest check.
-// (2) Legacy plaintext rows: lookup by the presented value, constant-time
-// digest check, then hash-in-place migration. A stored HASH presented as a
-// bearer token never matches: hash(storedHash) != storedHash, and branch
-// (2) rejects hashed rows outright.
+// Supports both plaintext rows (used so dashboard view/copy works) and
+// legacy hashed rows (`sha256:...`). A stored hash string presented as a
+// bearer token never matches: plaintext check rejects `isHashedApiKey(row.key)`,
+// and hash check computes `hashApiKey(presented)` so `hash(storedHash) != storedHash`.
 export async function getApiKeyByKey(key) {
   if (!key) return null;
   const db = await getAdapter();
-  let row = db.get(`SELECT * FROM apiKeys WHERE key = ?`, [hashApiKey(key)]);
-  if (row && verifyApiKeyHash(key, row.key)) return rowToKey(row);
-  row = db.get(`SELECT * FROM apiKeys WHERE key = ?`, [key]);
-  if (!row) return null;
-  if (isHashedApiKey(row.key)) return null;
-  if (!verifyApiKeyHash(key, row.key)) return null;
-  return rowToKey(migrateStoredKeyToHash(db, row) || row);
+  let row = db.get(`SELECT * FROM apiKeys WHERE key = ?`, [key]);
+  if (row && !isHashedApiKey(row.key) && verifyApiKeyHash(key, row.key)) {
+    return rowToKey(row);
+  }
+  row = db.get(`SELECT * FROM apiKeys WHERE key = ?`, [hashApiKey(key)]);
+  if (row && verifyApiKeyHash(key, row.key)) {
+    return rowToKey(row);
+  }
+  return null;
 }
 
 export async function createApiKey(name, machineId, opts = {}) {
@@ -96,12 +81,6 @@ export async function createApiKey(name, machineId, opts = {}) {
     key = generated.key;
   }
   const expiresAt = opts.expiresAt || null;
-  // Audit item 3: only the HASH is stored. The returned object's `key` is
-  // the plaintext value, held in memory ONLY so the POST 201 creation
-  // response can disclose it once; it is never written to the DB and no
-  // read path ever returns it again. getApiKeys/getApiKeyById return the
-  // stored (hashed) value in `key` — callers must not treat it as a secret.
-  const storedKey = hashApiKey(key);
   const apiKey = {
     id: uuidv4(),
     name,
@@ -115,7 +94,7 @@ export async function createApiKey(name, machineId, opts = {}) {
   const cols = keyAccessToColumns(KEY_ACCESS_UNRESTRICTED);
   db.run(
     `INSERT INTO apiKeys(id, key, name, machineId, isActive, createdAt, expiresAt, accessRestricted, accessAllow) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [apiKey.id, storedKey, apiKey.name, apiKey.machineId, 1, apiKey.createdAt, expiresAt, cols.accessRestricted, cols.accessAllow]
+    [apiKey.id, apiKey.key, apiKey.name, apiKey.machineId, 1, apiKey.createdAt, expiresAt, cols.accessRestricted, cols.accessAllow]
   );
   invalidateModelsListCache();
   return apiKey;
@@ -128,14 +107,7 @@ export async function updateApiKey(id, data) {
     const row = db.get(`SELECT * FROM apiKeys WHERE id = ?`, [id]);
     if (!row) return;
     const merged = { ...rowToKey(row), ...data };
-    // Audit item 3: a new plaintext value (regenerate / custom) is hashed
-    // before it is written. A value that is already a stored hash (e.g. a
-    // record round-tripped through a read) is stored as-is, never double-
-    // hashed — hashApiKey(hash) would be unverifiable.
-    const storedKey =
-      typeof merged.key === "string" && merged.key && !isHashedApiKey(merged.key)
-        ? hashApiKey(merged.key)
-        : merged.key;
+    const storedKey = merged.key;
     const cols = keyAccessToColumns(merged.access);
     db.run(
       `UPDATE apiKeys SET key = ?, name = ?, machineId = ?, isActive = ?, expiresAt = ?, accessRestricted = ?, accessAllow = ? WHERE id = ?`,
@@ -162,21 +134,18 @@ export async function validateApiKey(key) {
   // depend on a user key's plaintext.
   if (await isInternalApiToken(key).catch(() => false)) return true;
   const db = await getAdapter();
-  // (1) Hashed rows: indexed hash lookup + constant-time digest check.
-  let row = db.get(`SELECT isActive, expiresAt, key FROM apiKeys WHERE key = ?`, [hashApiKey(key)]);
+  // (1) Plaintext rows: constant-time digest check, no lazy hashing.
+  let row = db.get(`SELECT isActive, expiresAt, key FROM apiKeys WHERE key = ?`, [key]);
+  if (row && !isHashedApiKey(row.key) && verifyApiKeyHash(key, row.key)) {
+    if (!(row.isActive === 1 || row.isActive === true)) return false;
+    return !isKeyExpired(row.expiresAt);
+  }
+  // (2) Legacy hashed rows (`sha256:...`): indexed hash lookup + constant-time
+  // digest check. A stored hash presented as a bearer token is rejected.
+  row = db.get(`SELECT isActive, expiresAt, key FROM apiKeys WHERE key = ?`, [hashApiKey(key)]);
   if (row && verifyApiKeyHash(key, row.key)) {
     if (!(row.isActive === 1 || row.isActive === true)) return false;
     return !isKeyExpired(row.expiresAt);
   }
-  // (2) Legacy plaintext rows: validate, then hash in place (lazy
-  // migration — the Hermes/ONWER key keeps working on its very first
-  // request after deploy, and every request after). A stored hash
-  // presented as a bearer token is rejected here, never validated.
-  row = db.get(`SELECT id, isActive, expiresAt, key FROM apiKeys WHERE key = ?`, [key]);
-  if (!row) return false;
-  if (isHashedApiKey(row.key)) return false;
-  if (!verifyApiKeyHash(key, row.key)) return false;
-  migrateStoredKeyToHash(db, row);
-  if (!(row.isActive === 1 || row.isActive === true)) return false;
-  return !isKeyExpired(row.expiresAt);
+  return false;
 }

@@ -16,7 +16,7 @@ export default function MitmServerCard({ apiKeys, cloudEnabled, onStatusChange }
   const [loading, setLoading] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [sudoPassword, setSudoPassword] = useState("");
-  const [selectedApiKey, setSelectedApiKey] = useState(() => apiKeys?.[0]?.key || "");
+  const [selectedApiKey, setSelectedApiKey] = useState(() => apiKeys?.find((k) => k?.key)?.key || "");
   const [pendingAction, setPendingAction] = useState(null);
   const [modalError, setModalError] = useState(null);
   const [actionError, setActionError] = useState(null);
@@ -77,7 +77,7 @@ export default function MitmServerCard({ apiKeys, cloudEnabled, onStatusChange }
         });
       } else if (action === "start") {
         const keyToUse = selectedApiKey?.trim()
-          || (apiKeys?.length > 0 ? apiKeys[0].key : null)
+          || (apiKeys?.find((k) => k?.key)?.key || null)
           || (!cloudEnabled ? "sk_9router" : null);
         res = await fetch("/api/cli-tools/antigravity-mitm", {
           method: "POST",
@@ -200,9 +200,9 @@ export default function MitmServerCard({ apiKeys, cloudEnabled, onStatusChange }
                   placeholder={cloudEnabled ? "Enter or pick API key" : "sk_9router (default)"}
                   className="flex-1 min-w-0 px-2 py-1.5 bg-surface rounded border border-border text-xs text-text-main focus:outline-none focus:ring-1 focus:ring-primary/50"
                 />
-                {apiKeys?.length > 0 && (
+                {apiKeys?.some((k) => k?.key) && (
                   <datalist id="mitm-api-keys">
-                    {apiKeys.map((key) => (
+                    {apiKeys.filter((k) => k?.key).map((key) => (
                       <option key={key.id} value={key.key}>{key.name || key.key}</option>
                     ))}
                   </datalist>

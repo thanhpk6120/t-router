@@ -56,7 +56,9 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
-  if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  try {
+    if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  } catch {}
   if (originalDataDir === undefined) delete process.env.DATA_DIR;
   else process.env.DATA_DIR = originalDataDir;
 });
@@ -134,82 +136,83 @@ describe("masking (src/shared/utils/maskApiKey.js)", () => {
     expect(legacyOut).not.toHaveProperty("key");
     expect(legacyOut.keyMasked).toContain(LEGACY_CUSTOM.slice(-4));
   });
+
+  it("toDashboardApiKeyRecord keeps plaintext `key` for view/copy while hiding sha256 digests", () => {
+    const { toDashboardApiKeyRecord } = maskUtils;
+    const plainOut = toDashboardApiKeyRecord({
+      id: "k-plain", name: "Primary", key: LEGACY_CUSTOM, isActive: true,
+    });
+    expect(plainOut.key).toBe(LEGACY_CUSTOM);
+    expect(plainOut.keyMasked).toContain(LEGACY_CUSTOM.slice(-4));
+    expect(plainOut.last4).toBe(LEGACY_CUSTOM.slice(-4));
+    expect(plainOut.isHashed).toBeUndefined();
+
+    const hashed = apiKeyUtils.hashApiKey(LEGACY_CUSTOM);
+    const hashedOut = toDashboardApiKeyRecord({
+      id: "k-hash", name: "LegacyHashed", key: hashed, isActive: true,
+    });
+    expect(hashedOut.key).toBeNull();
+    expect(hashedOut.isHashed).toBe(true);
+    expect(hashedOut.keyMasked).toBe(`********${LEGACY_CUSTOM.slice(-4)}`);
+    expect(hashedOut.keyMasked).not.toContain(apiKeyUtils.parseHashedApiKey(hashed).digest);
+    expect(hashedOut.last4).toBe(LEGACY_CUSTOM.slice(-4));
+  });
 });
 
-describe("create stores a hash, returns the full value once", () => {
-  it("DB row is hashed; the returned object carries the plaintext once; it validates", async () => {
-    const created = await db.createApiKey("fresh-hashed", "m-fresh");
+describe("create/update store retrievable plaintext, while legacy hashes still validate", () => {
+  it("DB row is retrievable plaintext; it validates and is not overwritten with a hash", async () => {
+    const created = await db.createApiKey("fresh-plain", "m-fresh");
     expect(created.key).toMatch(/^sk-/);
     const row = await storedRow(created.id);
-    expect(row.key.startsWith("sha256:")).toBe(true);
-    expect(row.key).not.toBe(created.key);
-    expect(row.key).not.toContain(created.key);
+    expect(row.key).toBe(created.key);
     expect(await db.validateApiKey(created.key)).toBe(true);
     expect(await db.validateApiKey("invalid-key-zzzz")).toBe(false);
-    // Presenting the stored hash itself must NOT authenticate.
-    expect(await db.validateApiKey(row.key)).toBe(false);
+    // Validation must not rewrite plaintext row to hash
+    expect((await storedRow(created.id)).key).toBe(created.key);
     const found = await db.getApiKeyByKey(created.key);
     expect(found?.id).toBe(created.id);
     expect(await db.getApiKeyByKey("invalid-key-zzzz")).toBeNull();
-    expect(await db.getApiKeyByKey(row.key)).toBeNull();
   });
 
-  it("a custom key is hashed the same way and validates", async () => {
+  it("a custom key is stored retrievably and validates", async () => {
     const created = await db.createApiKey("fresh-custom", "m-fresh", {
       customKey: "my-custom-router-key-987654",
     });
     expect(created.key).toBe("my-custom-router-key-987654");
     const row = await storedRow(created.id);
-    expect(row.key.startsWith("sha256:")).toBe(true);
+    expect(row.key).toBe("my-custom-router-key-987654");
     expect(await db.validateApiKey("my-custom-router-key-987654")).toBe(true);
+  });
+
+  it("legacy already-hashed sha256 rows still validate, and presenting the hash string fails", async () => {
+    const hashed = apiKeyUtils.hashApiKey("legacy-hashed-secret-12345");
+    await seedLegacy("legacy-hashed-row", hashed, "HashedRow");
+    expect(await db.validateApiKey("legacy-hashed-secret-12345")).toBe(true);
+    const found = await db.getApiKeyByKey("legacy-hashed-secret-12345");
+    expect(found?.id).toBe("legacy-hashed-row");
+    // Presenting the stored hash itself must NOT authenticate.
+    expect(await db.validateApiKey(hashed)).toBe(false);
+    expect(await db.getApiKeyByKey(hashed)).toBeNull();
   });
 });
 
-describe("legacy plaintext migration — the Hermes/ONWER path", () => {
-  it("a legacy plaintext key validates, is hashed in place, and keeps validating", async () => {
+describe("plaintext keys stay plaintext on validation (no lazy hash migration)", () => {
+  it("a plaintext key validates and stays retrievable for dashboard view/copy", async () => {
     await seedLegacy("legacy-onwer", LEGACY_CUSTOM, "ONWER");
-    // Before: exactly like the live DB — plaintext on disk.
     expect((await storedRow("legacy-onwer")).key).toBe(LEGACY_CUSTOM);
 
-    // First request after deploy (Hermes presenting ONWER): must succeed.
     expect(await db.validateApiKey(LEGACY_CUSTOM)).toBe(true);
-    // ...and the row is now hashed in place: same id/name, no plaintext.
-    const migrated = await storedRow("legacy-onwer");
-    expect(migrated.key.startsWith("sha256:")).toBe(true);
-    expect(migrated.key).not.toContain(LEGACY_CUSTOM);
-    expect(migrated.name).toBe("ONWER");
-    expect(migrated.isActive).toBe(1);
+    const after = await storedRow("legacy-onwer");
+    expect(after.key).toBe(LEGACY_CUSTOM);
+    expect(after.name).toBe("ONWER");
+    expect(after.isActive).toBe(1);
 
-    // Every request after: the hash path validates the same key.
-    expect(await db.validateApiKey(LEGACY_CUSTOM)).toBe(true);
-    expect(await db.validateApiKey(LEGACY_CUSTOM)).toBe(true);
     const found = await db.getApiKeyByKey(LEGACY_CUSTOM);
     expect(found?.id).toBe("legacy-onwer");
     expect(found?.name).toBe("ONWER");
-    // The stored hash itself is not a usable credential.
-    expect(await db.validateApiKey(migrated.key)).toBe(false);
-    expect(await db.getApiKeyByKey(migrated.key)).toBeNull();
   });
 
-  it("a legacy generated-format key migrates the same way (prefix preserved)", async () => {
-    const { key } = apiKeyUtils.generateApiKeyWithMachine(LEGACY_GENERATED_MACHINE, "sk");
-    await seedLegacy("legacy-gen", key, "Default Key");
-    expect(await db.validateApiKey(key)).toBe(true);
-    const row = await storedRow("legacy-gen");
-    expect(row.key.startsWith("sha256:sk:")).toBe(true);
-    expect(apiKeyUtils.prefixOfStandardKey(row.key)).toBe("sk");
-    expect(await db.validateApiKey(key)).toBe(true);
-  });
-
-  it("getApiKeyByKey also migrates (not only validateApiKey)", async () => {
-    await seedLegacy("legacy-lookup", "lookup-legacy-key-abcdef", "daffa");
-    const found = await db.getApiKeyByKey("lookup-legacy-key-abcdef");
-    expect(found?.id).toBe("legacy-lookup");
-    expect((await storedRow("legacy-lookup")).key.startsWith("sha256:")).toBe(true);
-    expect(await db.validateApiKey("lookup-legacy-key-abcdef")).toBe(true);
-  });
-
-  it("inactive and expired legacy keys still fail validation", async () => {
+  it("inactive and expired keys still fail validation", async () => {
     await seedLegacy("legacy-off", "inactive-legacy-key-1234", "off", 0);
     expect(await db.validateApiKey("inactive-legacy-key-1234")).toBe(false);
     await seedLegacy("legacy-exp", "expired-legacy-key-1234", "exp", 1, "2000-01-01T00:00:00.000Z");
@@ -217,44 +220,38 @@ describe("legacy plaintext migration — the Hermes/ONWER path", () => {
   });
 });
 
-describe("update hashes a replacement value; the old value dies", () => {
-  it("updateApiKey with a new plaintext key stores only its hash", async () => {
+describe("update stores replacement value retrievably; the old value dies", () => {
+  it("updateApiKey with a new plaintext key stores it and invalidates the old value", async () => {
     const created = await db.createApiKey("rotating", "m-rot");
     expect(await db.validateApiKey(created.key)).toBe(true);
     const updated = await db.updateApiKey(created.id, { key: "replacement-custom-key-777" });
     expect(updated).not.toBeNull();
     const row = await storedRow(created.id);
-    expect(row.key.startsWith("sha256:")).toBe(true);
+    expect(row.key).toBe("replacement-custom-key-777");
     expect(await db.validateApiKey("replacement-custom-key-777")).toBe(true);
     expect(await db.validateApiKey(created.key)).toBe(false);
   });
 });
 
 describe("route responses (source guarantees — the routes need Next.js)", () => {
-  it("GET list returns masked records only; POST 201 returns the full value once", () => {
+  it("GET list uses toDashboardApiKeyRecord; POST 201 returns the full value and mask", () => {
     const src = readFileSync(new URL("../../src/app/api/keys/route.js", import.meta.url), "utf-8");
-    expect(src).toContain("toMaskedApiKeyRecord");
-    expect(src).toContain("keys: keys.map(toMaskedApiKeyRecord)");
+    expect(src).toContain("toDashboardApiKeyRecord");
+    expect(src).toContain("keys: keys.map(toDashboardApiKeyRecord)");
     expect(src).not.toContain("NextResponse.json({ keys })");
     expect(src).toContain("key: apiKey.key");
     expect(src).toContain("keyMasked: maskApiKey(apiKey.key)");
     expect(src).toContain("status: 201");
   });
 
-  it("GET detail returns masked records only; PUT discloses a new value once", () => {
+  it("GET detail and PUT use toDashboardApiKeyRecord (disclosing new value on regenerate/custom)", () => {
     const src = readFileSync(new URL("../../src/app/api/keys/[id]/route.js", import.meta.url), "utf-8");
-    expect(src).toContain("toMaskedApiKeyRecord");
-    expect(src).toContain("NextResponse.json({ key: toMaskedApiKeyRecord(key) })");
-    // PUT one-time disclosure (pro.29 follow-up): the masked record is the
-    // base; when the PUT changed the value, the new plaintext is added as
-    // `key` on that masked record only — never the stored hash, never the
-    // full record. A read-only PUT carries no full value.
-    expect(src).toContain("const masked = toMaskedApiKeyRecord(updated);");
-    expect(src).toContain("if (newPlaintext) masked.key = newPlaintext;");
-    expect(src).toContain("return NextResponse.json({ key: masked });");
+    expect(src).toContain("toDashboardApiKeyRecord");
+    expect(src).toContain("NextResponse.json({ key: toDashboardApiKeyRecord(key) })");
+    expect(src).toContain("const formatted = toDashboardApiKeyRecord(updated);");
+    expect(src).toContain("if (newPlaintext) formatted.key = newPlaintext;");
+    expect(src).toContain("return NextResponse.json({ key: formatted });");
     expect(src).not.toContain("NextResponse.json({ key: updated })");
-    // The plaintext source is the in-memory updateData.key, captured
-    // BEFORE updateApiKey hashes it on write.
     expect(src).toContain("const newPlaintext = typeof updateData.key === \"string\" && updateData.key !== \"\" ? updateData.key : null;");
   });
 });
