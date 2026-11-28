@@ -12,7 +12,7 @@ export {
   createProviderNode, updateProviderNode, deleteProviderNode,
   normalizeRoutableMembers,
   getProxyPools, getProxyPoolById,
-  createProxyPool, updateProxyPool, deleteProxyPool, validateProxyUrl, toPublicProxyPool,
+  createProxyPool, updateProxyPool, deleteProxyPool, validateProxyUrl,
   isDirectProxyActive, DIRECT_PROXY_ID, DIRECT_PROXY_NAME,
   getApiKeys, getApiKeyById, getApiKeyByKey, createApiKey, updateApiKey, deleteApiKey, validateApiKey, isKeyExpired,
   getCombos, getComboById, getComboByName,

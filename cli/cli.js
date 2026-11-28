@@ -300,6 +300,7 @@ function killAllAppProcesses(appPort) {
       const launcherPid = process.env.TROUTER_PARENT_PID || process.env.NINEROUTER_PARENT_PID;
       if (launcherPid && /^\d+$/.test(launcherPid)) skipPids.add(launcherPid);
       let pids = [];
+      const platform = process.platform;
 
       if (platform === "win32") {
         // Windows: use WMI to get full CommandLine (tasklist /V doesn't include it)

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { isLocalRequest } from "@/dashboardGuard";
 import { cookies } from "next/headers";
 import {
   ensurePasswordReady,

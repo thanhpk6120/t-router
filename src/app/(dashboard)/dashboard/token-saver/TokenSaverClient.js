@@ -114,6 +114,10 @@ export default function TokenSaverClient() {
     patchSetting({ cavemanEnabled: value });
   };
 
+  const handleCustomPromptBlur = () => {
+    patchSetting({ customPrompt });
+  };
+
   const handleHeadroomEnabled = (value) => {
     const nextUrl = headroomUrl.trim() || "http://localhost:8787";
     setHeadroomUrl(nextUrl);

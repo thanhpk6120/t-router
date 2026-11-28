@@ -5,6 +5,11 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.5.123-pro.31-t.2 (2026-11-28)
+
+- Fixed T-Router dashboard logos (`Sidebar`, `ProviderTopology`, `Navigation`) restoring native branding and removed stale `/logo-pro-v3.png` / welcome popup regressions.
+- Fixed `/dashboard/prompt-injection` horizontal `TemplateCarousel` layout + stats/import preview state, `ModelSelectModal` Add Model flow in `/dashboard/combos`, `auth.js` provider-level proxy pool override priority, and resolved post-merge `ReferenceError` issues across UI/backend routes.
+
 ## 0.5.123-pro.31-t.1 (2026-11-28)
 
 - Synced upstream updates from **9router** (`0.5.123`: Gemini 4 Hydrogen/Carbon/Argon/Neon, NVIDIA embeddings + 1M Nemotron 3 Ultra, Cloudflare AI catalog pruning & Clairic `fields`, OpenDesign Go, DeepRelay, QwenCloud, Kiro IDE identity & CreateResponse fallback, Claude billing header strip) and **9router-pro** (`0.5.109-pro.31`: Admin & Spam dashboards, prompt injection combo scope, least-busy routing, live context windows, proxy URL at-rest encryption, ProviderProxyCard).

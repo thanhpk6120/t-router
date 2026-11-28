@@ -186,13 +186,8 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         return null;
       }
       const strategy = override.rotateStrategy || "none";
-      let pickedId = override.proxyPoolId || null;
-      const proxyConfigured = (strategy !== "none" && strategy !== "fill-first") || Boolean(override.proxyPoolId && override.proxyPoolId !== "__none__");
-      if (!pickedId && strategy !== "none") {
-        const allPools = await getProxyPools({ isActive: true });
-        const poolIds = resolveRotationPoolIds(allPools, override.proxyPoolIds, override.proxySource);
-        pickedId = pickProxyPoolId(poolIds, strategy, providerId, allPools);
-      }
+      const pickedId = await resolveProviderLevelProxyPoolId(override, providerId);
+      const proxyConfigured = (strategy !== "none" && strategy !== "fill-first") || Boolean(pickedId && pickedId !== "__none__");
       const resolvedProxy = await resolveConnectionProxyConfig({
         proxyPoolId: pickedId || (proxyConfigured ? "__unresolved__" : ""),
         proxyIntended: proxyConfigured,
@@ -547,24 +542,15 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     let proxyPayload = connection.providerSpecificData || {};
     const connPoolId = proxyPayload.proxyPoolId;
     const pStrategy = providerOverride.rotateStrategy || "none";
-    const proxyConfigured = Boolean(connPoolId && connPoolId !== "__none__") ||
-      (pStrategy !== "none" && pStrategy !== "fill-first") ||
-      Boolean(providerOverride.proxyPoolId && providerOverride.proxyPoolId !== "__none__");
+    const proxyConfigured = connPoolId === "__none__"
+      ? false
+      : Boolean(connPoolId) ||
+        (pStrategy !== "none" && pStrategy !== "fill-first") ||
+        Boolean(providerOverride.proxyPoolId && providerOverride.proxyPoolId !== "__none__");
 
-    if (!connPoolId) {
-      if (providerOverride.proxyPoolId) {
-        proxyPayload = { ...proxyPayload, proxyPoolId: providerOverride.proxyPoolId };
-      } else {
-        let pPoolId = null;
-        if (pStrategy !== "none") {
-          const allPools = await getProxyPools({ isActive: true });
-          const poolIds = resolveRotationPoolIds(allPools, providerOverride.proxyPoolIds, providerOverride.proxySource);
-          pPoolId = pickProxyPoolId(poolIds, pStrategy, providerId, allPools);
-        }
-        if (pPoolId) {
-          proxyPayload = { ...proxyPayload, proxyPoolId: pPoolId };
-        }
-      }
+    const effectivePoolId = await resolveEffectiveProxyPoolId(providerOverride, providerId, connPoolId);
+    if (effectivePoolId !== connPoolId) {
+      proxyPayload = { ...proxyPayload, proxyPoolId: effectivePoolId };
     }
 
     const resolvedProxy = await resolveConnectionProxyConfig({

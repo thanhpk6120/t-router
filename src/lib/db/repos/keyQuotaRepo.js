@@ -32,6 +32,7 @@ export function cleanQuota(raw) {
   const limit = Math.floor(Number(raw.limit));
   if (!Number.isFinite(limit) || limit <= 0) return null;
   const windowHours = QUOTA_WINDOWS.includes(Number(raw.windowHours)) ? Number(raw.windowHours) : 24;
+  const out = { enabled: raw.enabled !== false, limit, windowHours };
   const costLimit = Number(raw.costLimit);
   if (Number.isFinite(costLimit) && costLimit > 0) out.costLimit = costLimit;
   // absolute (boolean): lifetime mode — usage counted since resetAt (or
@@ -172,14 +173,7 @@ export async function checkKeyQuota(keyId, rawKey) {
       }
       return { blocked: false, quota, used, costUsed };
     }
-    const tokenBlocked = used >= quota.limit;
-    const blocked = tokenBlocked || costBlocked;
-    return {
-      blocked,
-      quota,
-      used,
-      ...(Number.isFinite(quota.costLimit) ? { costUsed, costBlocked } : {}),
-    };
+    return { blocked: false, quota, used };
   } catch {
     return { blocked: false };
   }

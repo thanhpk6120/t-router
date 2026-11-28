@@ -721,7 +721,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       const explicitlyEmptySelection = hasExplicitEnabledModels && rawModelIds.length === 0;
       if (isCompatibleProvider && rawModelIds.length === 0 && !skipDynamicFetch && !explicitlyEmptySelection) {
         const feed = liveFeedByProvider.get(providerId);
-        rawModelIds = feed?.ids?.length ? feed.ids : await fetchCompatibleModelIds(conn);
+        if (feed?.ids?.length) rawModelIds = feed.ids;
       }
 
       // Config-driven live catalog override (e.g. Kiro returns dynamic

@@ -92,14 +92,18 @@ ProviderNode.propTypes = {
   data: PropTypes.object.isRequired,
 };
 
-// Center 9Router node — icon only: the Pro logo image itself (gradient
-// square + syringe + PRO pill, public/logo-pro-v3.png). No circle, no text, no
-// separate pill, no count badge — the logo carries the branding.
-function RouterNode() {
+// Center T Router node — the "sun": a flat circle, single brand accent.
+// Label, logo, and count badge keep their previous sizes.
+function RouterNode({ data }) {
+  const powering = (data.activeCount || 0) > 0;
   return (
     <div
-      className="relative z-[1]"
-      style={{ width: "120px", height: "120px" }}
+      className={`relative z-[1] flex flex-col items-center justify-center gap-1 rounded-full border-2 ${
+        powering
+          ? "border-primary bg-primary/10"
+          : "border-primary bg-primary/5"
+      }`}
+      style={{ width: "112px", height: "112px" }}
     >
       <Handle type="source" position={Position.Top} id="top" className="!bg-transparent !border-0 !w-0 !h-0" />
       <Handle type="source" position={Position.Bottom} id="bottom" className="!bg-transparent !border-0 !w-0 !h-0" />
@@ -107,12 +111,20 @@ function RouterNode() {
       <Handle type="source" position={Position.Right} id="right" className="!bg-transparent !border-0 !w-0 !h-0" />
 
       <img
-        src="/logo-pro-v3.png"
-        alt="9Router Pro"
-        className="w-full h-full rounded-[28px] object-cover"
+        src="/favicon.svg"
+        alt="T Router"
+        className="w-7 h-7"
         loading="lazy"
         decoding="async"
       />
+      <span className="text-sm font-bold text-primary">
+        T Router
+      </span>
+      {data.activeCount > 0 && (
+        <span className="px-1.5 py-0.5 rounded-full bg-primary text-white text-[11px] leading-none font-bold">
+          {data.activeCount}
+        </span>
+      )}
     </div>
   );
 }
@@ -244,8 +256,8 @@ const edgeTypes = { topology: TopologyEdge };
 function buildLayout(providers, activeSet, lastSet, errorSet) {
   const nodeW = 180;
   const nodeH = 30;
-  const routerW = 120;
-  const routerH = 120;
+  const routerW = 112;
+  const routerH = 112;
   const nodeGap = 24;
 
   const count = providers.length;

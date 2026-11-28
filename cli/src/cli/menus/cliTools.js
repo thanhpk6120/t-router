@@ -361,7 +361,7 @@ async function buildOpenClawHeader() {
   }
 
   // Extract T routervider config
-  const provider = settings?.models?.providers?.["trouter"] || providers?.["9router"];
+  const provider = settings?.models?.providers?.["trouter"] || settings?.models?.providers?.["9router"];
   const primary = settings?.agents?.defaults?.model?.primary || "";
   const model = primary.startsWith("trouter/") || primary.startsWith("9router/") ? primary.replace(/^trouter\//, "").replace(/^9router\//, "") : (provider?.models?.[0]?.id || "");
   const lines = [`Status:   ${COLORS.green}✓ Configured${COLORS.reset}`];

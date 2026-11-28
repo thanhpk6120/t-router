@@ -323,7 +323,7 @@ function ConfirmButton({ label, icon, onConfirm }) {
 
 // ------------------------------------------------------------ templates
 
-function TemplateCard({ template, copiedId, onCopy, onEdit, onDelete }) {
+function TemplateCard({ template, copiedId, onCopy, onEdit, onDelete, usageCount = 0 }) {
   const isCopied = copiedId === `tpl:${template.id}`;
   return (
     <Card padding="sm" className="w-[62vw] max-w-[260px] shrink-0 sm:w-[260px]">
@@ -340,7 +340,7 @@ function TemplateCard({ template, copiedId, onCopy, onEdit, onDelete }) {
         <div className="flex flex-wrap items-center gap-1.5 pl-10">
           {template.builtin && (
             <span className="shrink-0 rounded-full bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-400">
-              Bawaan
+              Built-in
             </span>
           )}
           <EntryBadge entry={template} />
@@ -378,6 +378,78 @@ function TemplateCard({ template, copiedId, onCopy, onEdit, onDelete }) {
         </div>
       </div>
     </Card>
+  );
+}
+
+function TemplateCarousel({ templates, copiedId, onCopy, onEdit, onDelete, usageCount }) {
+  const trackRef = useRef(null);
+  const [active, setActive] = useState(0);
+  const step = () => {
+    const track = trackRef.current;
+    if (!track || !track.children.length) return 280;
+    return track.children[0].getBoundingClientRect().width + 12;
+  };
+  const scrollTo = (i) => {
+    const track = trackRef.current;
+    if (!track) return;
+    const idx = Math.min(Math.max(0, i), templates.length - 1);
+    track.scrollTo({ left: idx * step(), behavior: "smooth" });
+    setActive(idx);
+  };
+  const onScroll = () => {
+    const track = trackRef.current;
+    if (!track) return;
+    setActive(Math.min(templates.length - 1, Math.round(track.scrollLeft / step())));
+  };
+  return (
+    <div className="flex flex-col gap-3">
+      <div ref={trackRef} onScroll={onScroll} className="pi-carousel -mx-1 flex gap-3 overflow-x-auto px-1 pb-5 pt-1">
+        {templates.map((t) => (
+          <TemplateCard
+            key={t.id}
+            template={t}
+            copiedId={copiedId}
+            onCopy={() => onCopy(t)}
+            onEdit={() => onEdit(t)}
+            onDelete={() => onDelete(t)}
+            usageCount={usageCount(t)}
+          />
+        ))}
+      </div>
+      {templates.length > 1 && (
+        <div className="flex items-center gap-3">
+          <span className="text-xs text-text-muted">Swipe to view all</span>
+          <span className="flex-1" />
+          <div className="flex items-center gap-1.5">
+            {templates.map((t, i) => (
+              <button
+                key={t.id}
+                type="button"
+                aria-label={`Template ${i + 1}`}
+                onClick={() => scrollTo(i)}
+                className={`h-2 rounded-full transition-all ${i === active ? "w-5 bg-primary" : "w-2 bg-surface-3"}`}
+              />
+            ))}
+          </div>
+          <button
+            type="button"
+            aria-label="Previous templates"
+            onClick={() => scrollTo(active - 1)}
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-border bg-surface text-text-muted transition-colors hover:text-text-main"
+          >
+            <span className="material-symbols-outlined text-[18px]">chevron_left</span>
+          </button>
+          <button
+            type="button"
+            aria-label="Next templates"
+            onClick={() => scrollTo(active + 1)}
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-border bg-surface text-text-muted transition-colors hover:text-text-main"
+          >
+            <span className="material-symbols-outlined text-[18px]">chevron_right</span>
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -1433,6 +1505,8 @@ export default function PromptInjectionClient() {
   const [rules, setRules] = useState([]);
   const [editingRule, setEditingRule] = useState(undefined); // undefined=closed, null=new, object=edit
   const [ruleSaving, setRuleSaving] = useState(false);
+  const [injectStats, setInjectStats] = useState(null);
+  const [importPreview, setImportPreview] = useState(null);
   const load = useCallback(async () => {
     try {
       const [injRes, keyRes, modelsRes, nodesRes, combosRes] = await Promise.all([
@@ -1442,6 +1516,10 @@ export default function PromptInjectionClient() {
         fetch("/api/provider-nodes"),
         fetch("/api/combos"),
       ]);
+      fetch("/api/prompt-injection/stats?days=14")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => setInjectStats(d && typeof d === "object" ? d : null))
+        .catch(() => {});
       const inj = await injRes.json();
       setGlobal(inj.global || null);
       setUserPrompts(inj.userPrompts || {});
@@ -1704,6 +1782,13 @@ export default function PromptInjectionClient() {
     }
   }
 
+  const statsByName = injectStats?.totals?.byName || {};
+  const usagesByName = {};
+  for (const { coord, entry } of rows) {
+    const tn = entry?.templateName;
+    if (tn) (usagesByName[tn] ||= []).push({ coord, entry });
+  }
+
   const saveTemplate = async (payload) => {
     if (!payload.name) {
       showToast("Template name is required", "error");
@@ -1775,6 +1860,14 @@ export default function PromptInjectionClient() {
     return !!n && n.length <= 80 && !n.includes("/") && n !== "global" && n !== "user" &&
       typeof model === "string" && model.trim() &&
       (model.includes("/") || combos.some((c) => c.name === model.trim()));
+  };
+  const slugVariant = (model) => {
+    const slash = model.indexOf("/");
+    const provider = slash > 0 ? model.slice(0, slash) : "custom";
+    const providerPart = provider.startsWith("openai-compatible-chat-") ? "custom" : provider;
+    const last = model.slice(model.lastIndexOf("/") + 1);
+    const slugged = last.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "model";
+    return `${providerPart}-${slugged}`.slice(0, 80);
   };
   const planImport = (data) => {
     const items = [];
@@ -1850,7 +1943,6 @@ export default function PromptInjectionClient() {
   // authoritative), then the same toast + reload.
   const applyImport = async (data) => {
     try {
-      const data = JSON.parse(await file.text());
       let applied = 0;
       let skipped = 0;
       const send = async (payload) => {
@@ -1870,16 +1962,6 @@ export default function PromptInjectionClient() {
       for (const [name, entry] of Object.entries(data.variants || {})) {
         await send({ variant: { name, ...entry } });
       }
-      // Legacy backups carry model-coordinate entries: they become
-      // variants (name from the old label, else derived from the model).
-      const slugVariant = (model) => {
-        const slash = model.indexOf("/");
-        const provider = slash > 0 ? model.slice(0, slash) : "custom";
-        const providerPart = provider.startsWith("openai-compatible-chat-") ? "custom" : provider;
-        const last = model.slice(model.lastIndexOf("/") + 1);
-        const slugged = last.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "model";
-        return `${providerPart}-${slugged}`.slice(0, 80);
-      };
       for (const [model, entry] of Object.entries(data.prompts || {})) {
         const { name: _n, label: _l, ...rest } = entry || {};
         const name = (_n || _l || "").trim() || slugVariant(model);
@@ -2155,18 +2237,14 @@ export default function PromptInjectionClient() {
                 </div>
               </>
             ) : (
-              <div className="flex flex-col gap-2">
-                {templates.map((t) => (
-                  <TemplateCard
-                    key={t.id}
-                    template={t}
-                    copiedId={copied}
-                    onCopy={() => copyPrompt(t, `tpl:${t.id}`)}
-                    onEdit={() => setEditingTemplate(t)}
-                    onDelete={() => del(`templateId=${encodeURIComponent(t.id)}`, `template-${t.id}`, "Template deleted")}
-                  />
-                ))}
-              </div>
+              <TemplateCarousel
+                templates={templates}
+                copiedId={copied}
+                onCopy={(t) => copyPrompt(t, `tpl:${t.id}`)}
+                onEdit={(t) => setEditingTemplate(t)}
+                onDelete={(t) => del(`templateId=${encodeURIComponent(t.id)}`, `template-${t.id}`, "Template deleted")}
+                usageCount={(t) => (usagesByName[t.name] || []).length}
+              />
             )}
           </section>
 
@@ -2423,6 +2501,64 @@ export default function PromptInjectionClient() {
           onSave={saveRule}
           saving={ruleSaving}
         />
+      )}
+      {importPreview && (
+        <Modal
+          isOpen
+          onClose={() => setImportPreview(null)}
+          title={translate("Import preview")}
+          size="lg"
+          bodyClassName="p-4 sm:p-6"
+          footer={
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" size="sm" onClick={() => setImportPreview(null)}>
+                {translate("Cancel")}
+              </Button>
+              <Button
+                size="sm"
+                onClick={async () => {
+                  const { data } = importPreview;
+                  setImportPreview(null);
+                  await applyImport(data);
+                }}
+              >
+                {translate("Import")} ({importPreview.items.filter((i) => i.action !== "skip").length})
+              </Button>
+            </div>
+          }
+        >
+          <div className="flex flex-col gap-3">
+            <p className="text-sm text-text-muted">
+              {translate("Review what will change before anything is applied. Skipped items will not be sent.")}
+            </p>
+            <ul className="flex flex-col gap-1.5">
+              {importPreview.items.map((item, i) => (
+                <li key={i} className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface px-3 py-2">
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium">{item.name}</span>
+                    <span className="block text-xs text-text-muted">{item.coord}</span>
+                  </span>
+                  <span
+                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                      item.action === "new"
+                        ? "bg-emerald-500/10 text-emerald-500"
+                        : item.action === "overwrite"
+                          ? "bg-amber-500/10 text-amber-500"
+                          : "bg-surface-2 text-text-muted"
+                    }`}
+                  >
+                    {item.action === "new"
+                      ? translate("New")
+                      : item.action === "overwrite"
+                        ? translate("Overwrite")
+                        : `${translate("Skipped")}${item.reason ? ` · ${translate(item.reason)}` : ""}`}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-text-muted">{translate("Server validation still applies")}</p>
+          </div>
+        </Modal>
       )}
     </div>
   );

@@ -252,9 +252,9 @@ run_verify_gate() {
 
   log "[Verify 1/4] Checking t-router invariants..."
   local brand_hits=""
-  brand_hits=$(grep -rnE "Gienetic|buymeacoffee|ko-fi|t\.me/gienetic" \
+  brand_hits=$(grep -rnE "Gienetic|buymeacoffee|ko-fi|t\.me/gienetic|logo-pro-v3" \
     "$DIR_TROUTER/src" "$DIR_TROUTER/open-sse" "$DIR_TROUTER/cli" \
-    --exclude-dir=node_modules --exclude-dir=app --exclude="WelcomeModal.js" 2>/dev/null || true)
+    --exclude-dir=node_modules --exclude-dir=app 2>/dev/null || true)
   if [ -n "$brand_hits" ]; then
     echo "Forbidden branding hits:"$'\n'"$brand_hits" > "$err_file"
     return 1
@@ -264,14 +264,19 @@ run_verify_gate() {
     return 1
   fi
 
-  log "[Verify 2/4] Syntax-checking non-JSX JS files across open-sse/, src/sse/, src/lib/, src/app/api/, cli/..."
+  log "[Verify 2/4] Syntax & AST undefined-reference check across open-sse/, src/, cli/..."
   if ! find "$DIR_TROUTER/open-sse" "$DIR_TROUTER/src/sse" "$DIR_TROUTER/src/lib" "$DIR_TROUTER/src/app/api" "$DIR_TROUTER/cli" -name "*.js" ! -path "*/node_modules/*" ! -path "*/app/*" -print0 | xargs -0 -r -n1 node -c 2>"$err_file"; then
     return 1
+  fi
+  if [ -f "$BASE_DIR/scripts/check-undef-ast.mjs" ]; then
+    if ! node "$BASE_DIR/scripts/check-undef-ast.mjs" "$DIR_TROUTER" >"$err_file" 2>&1; then
+      return 1
+    fi
   fi
 
   log "[Verify 3/4] Running core unit tests..."
   if [ -d "$DIR_TROUTER/tests" ]; then
-    if ! (cd "$DIR_TROUTER/tests" && $NICE_CMD npx vitest run --silent=true \
+    if ! (cd "$DIR_TROUTER/tests" && $NICE_CMD npx vitest run --disable-console-intercept=true \
       unit/balanced-selection.test.js \
       unit/import-prompt-normalize.test.js \
       unit/npm-package-hygiene.test.js \

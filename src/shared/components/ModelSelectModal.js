@@ -327,17 +327,6 @@ export default function ModelSelectModal({
   // Group models by provider with priority order
   const groupedModels = useMemo(() => {
     const groups = {};
-    // Keyed by provider id so a provider added to LIVE_CATALOG_PROVIDERS only needs
-    // its connection ids above, not another ternary.
-    const liveModelsByProvider = {
-      cursor: cursorModels,
-      cline: clineModels,
-      clinepass: clinepassModels,
-      zed: zedModels,
-      claude: claudeModels,
-      commandcode: commandcodeModels,
-    };
-
     // Kinds where the provider IS the model (no per-model selection needed)
     const PROVIDER_AS_MODEL_KINDS = new Set(["webSearch", "webFetch"]);
     // Kinds that map directly to model.type field
@@ -594,7 +583,7 @@ export default function ModelSelectModal({
           .map((m) => ({ id: m.id, name: m.name || m.id, value: `${alias}/${m.id}`, isCustom: true }));
 
         const merged = [
-          ...applyQoderModelNames(hardcodedModels, customModels, alias).map((m) => ({ id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m), caps: liveModelCaps(m) })),
+          ...applyQoderModelNames(hardcodedModels, customModels, alias).map((m) => ({ id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m) })),
           ...customAliasModels,
           ...customRegisteredModels,
         ];
@@ -636,7 +625,7 @@ export default function ModelSelectModal({
     Object.entries(groups).forEach(([providerId, group]) => {
       const allow = allowByProvider.get(providerId);
       if (!allow) return;
-      const kept = group.models.filter((m) => allow.ids.has(m.id) || allow.ids.has(bareId(m.value)));
+      const kept = group.models.filter((m) => allow.ids.has(m.id) || allow.ids.has(bareModelId(m.value)));
       if (kept.length === 0) delete groups[providerId];
       else group.models = kept;
     });
