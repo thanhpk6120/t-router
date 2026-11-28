@@ -486,7 +486,7 @@ NEW_TROUTER_VER="$NEW_TROUTER_VER" DIR_TROUTER="$DIR_TROUTER" HEAD_9ROUTER="$HEA
 '
 
 log "Creating pre-deploy backup via router-manager..."
-BACKUP_ID=$(node -e "console.log(require('$ROUTER_MANAGER').createTRouterBackup('$OLD_TROUTER_VER'))")
+BACKUP_ID=$(node -e "const out=console.log; console.log=(...a)=>console.error(...a); const id=require('$ROUTER_MANAGER').createTRouterBackup('$OLD_TROUTER_VER'); out(id);" 2>>"$LOG_FILE" | tail -n 1)
 log "Created backup: $BACKUP_ID"
 
 log "Building production cli/app and running verify-package.js..."
