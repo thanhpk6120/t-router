@@ -1,14 +1,16 @@
 import { NextResponse } from "next/server";
-import { getSettings } from "@/lib/localDb";
-import bcrypt from "bcryptjs";
 import { cookies } from "next/headers";
-import { setDashboardAuthCookie } from "@/lib/auth/dashboardSession";
+import {
+  ensurePasswordReady,
+  setDashboardAuthCookie,
+  verifyStoredPassword,
+} from "@/lib/auth/dashboardSession";
 import { isOidcConfigured } from "@/lib/auth/oidc";
 import { isSamlConfigured } from "@/lib/auth/saml.js";
 import { checkLock, recordFail, recordSuccess, getClientIp } from "@/lib/auth/loginLimiter";
 import { isTotpEnabled, verifyTotp, consumeBackupCode, getTotpConfig } from "@/lib/auth/totp.js";
-import { isLocalRequest } from "@/dashboardGuard";
 import { getAdapter } from "@/lib/db/driver.js";
+import { apiErrorResponse } from "@/lib/apiError.js";
 import { recordSecurityEvent } from "@/lib/trustEvents.js";
 
 const RESET_HINT = "Forgot password? Reset to default via T-Router CLI → Settings → Reset Password to Default.";
@@ -39,16 +41,19 @@ export async function POST(request) {
     }
 
     const { password, totpCode } = await request.json();
-    const settings = await getSettings();
+    // First-boot/legacy migration: a set INITIAL_PASSWORD is hashed into
+    // settings.password, and a legacy plaintext stored value is re-hashed
+    // in place, before any verification happens. After this point the only
+    // verification path is bcrypt against the stored hash — there is no
+    // default password and no plaintext fallback.
+    const settings = await ensurePasswordReady();
 
     // Block login via tunnel/tailscale if dashboard access is disabled
     if (isTunnelRequest(request, settings) && settings.tunnelDashboardAccess !== true) {
       return NextResponse.json({ error: "Dashboard access via tunnel is disabled" }, { status: 403 });
     }
 
-    // Default password is '123456' if not set
     const storedHash = settings.password;
-
     if (settings.authMode === "sso" || settings.authMode === "saml" || settings.authMode === "oidc") {
       const ssoType = settings.ssoType || (settings.authMode === "saml" ? "saml" : "oidc");
       if (ssoType === "saml" && isSamlConfigured(settings)) {
@@ -61,9 +66,8 @@ export async function POST(request) {
 
     let isValid = false;
     if (storedHash) {
-      isValid = await bcrypt.compare(password, storedHash);
+      isValid = await verifyStoredPassword(password, storedHash);
     } else {
-      // Use env var or default
       const initialPassword = process.env.INITIAL_PASSWORD || "123456";
       isValid = password === initialPassword;
     }
@@ -139,6 +143,6 @@ export async function POST(request) {
       { status: 401 }
     );
   } catch (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return apiErrorResponse(error, { code: "login_failed", message: "Login failed. Please try again." });
   }
 }

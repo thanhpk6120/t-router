@@ -1,12 +1,13 @@
 import { getProviderConnections, validateApiKey, updateProviderConnection, getSettings, getProxyPools, getProxyPoolById, getProviderNodes } from "@/lib/localDb";
 import { resolveSameUpstreamNode } from "@/lib/network/customNodeFallback";
 import { triggerBackgroundRotate } from "open-sse/utils/proxyFetch.js";
-import { resolveConnectionProxyConfig, pickProxyPoolId, resolveRotationPoolIds } from "@/lib/network/connectionProxy";
+import { resolveConnectionProxyConfig, pickProxyPoolId, resolveRotationPoolIds, resolveProviderLevelProxyPoolId, resolveEffectiveProxyPoolId } from "@/lib/network/connectionProxy";
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil, connectionHealthTier, pickWindowedLru, shouldStampUnavailable, lastUsedOverlay, stampLastUsedOverlay } from "open-sse/services/accountFallback.js";
 import { MAX_RATE_LIMIT_COOLDOWN_MS, BALANCED_WINDOW_SIZE, UNAVAILABLE_LABEL_MIN_COOLDOWN_MS, SUSPECT_PROBATION_MS, SMALL_FLEET_RESCUE_MAX_CONNECTIONS, SMALL_FLEET_RESCUE_MAX_WAIT_MS, LAST_USED_FLUSH_DELAY_MS, LAST_USED_FLUSH_MAX_BATCH } from "open-sse/config/errorConfig.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import { providerBreakerGate, recordProviderFailure } from "./providerBreaker.js";
+import { pickLeastBusy, noteLeastBusyPick, noteLeastBusyRelease, leastBusyLoad } from "../../../open-sse/services/leastBusy.js";
 import * as log from "../utils/logger.js";
 import { registerFailure } from "./autoRecovery.js";
 
@@ -135,6 +136,16 @@ function githubMonthlyResetMs(status, errorText, provider) {
  * @param {string} provider - Provider name
  * @param {Set<string>|string|null} excludeConnectionIds - Connection ID(s) to exclude (for retry with next account)
  * @param {string|null} model - Model name for per-model rate limit filtering
+ * @param {object} [options]
+ * @param {Array} [options.connections] - Preloaded active connections for this
+ *   provider (same filter as the internal load: provider + isActive). A caller
+ *   that retries within one member turn passes its snapshot so the pool is
+ *   loaded + decrypted once per turn instead of once per account attempt.
+ *   Freshness: failed accounts are excluded by the caller, and each member
+ *   turn loads its own snapshot, so locks written by earlier members are
+ *   still seen. A concurrent lock landing mid-turn may cost one wasted
+ *   attempt on that account before it is excluded — same as the rescue
+ *   path below, which already re-derives from one snapshot.
  */
 export async function getProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
   // Normalize to Set for consistent handling
@@ -230,7 +241,8 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       };
     }
 
-    let connections = await getProviderConnections({ provider: providerId, isActive: true });
+    let connections = options?.connections
+      ?? await getProviderConnections({ provider: providerId, isActive: true });
     log.debug("AUTH", `${provider} | total connections: ${connections.length}, excludeIds: ${excludeSet.size > 0 ? [...excludeSet].join(",") : "none"}, model: ${model || "any"}`);
 
     if (connections.length === 0) {
@@ -479,6 +491,25 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
           consecutiveUseCount: isFreshPick ? 1 : (connection.consecutiveUseCount || 0) + 1
         });
       }
+    } else if (strategy === "least-busy") {
+      // Least-busy (9Router Pro): within the clean tier, pick the
+      // connection carrying the fewest live requests, with recent
+      // failures as a penalty — agent clients hammering a multi-key
+      // provider (dahl) spread across farmed keys instead of piling
+      // onto one. Same clean-tier-first rule as balanced; only the
+      // within-tier rule differs (live load vs windowed LRU). Lock-free
+      // like balanced — the load counts are updated synchronously, so
+      // no mutex join is needed. The pick is stamped to the last-used
+      // overlay like balanced so the DB stamp stays consistent and
+      // concurrent picks keep spreading while a stream is still running.
+      const now = Date.now();
+      const clean = availableConnections.filter(c => connectionHealthTier(c, now, SUSPECT_PROBATION_MS) === 0);
+      const tier = clean.length > 0 ? clean : availableConnections;
+      connection = pickLeastBusy(tier, now, Math.random, leastBusyLoad, lastUsedOverlay);
+      if (connection) {
+        stampLastUsedOverlay(connection.id, now);
+        scheduleLastUsedFlush(connection.id, new Date(now).toISOString(), 1);
+      }
     } else if (strategy === "balanced") {
       // Balanced, lock-free (9Router Pro): clean accounts first — an
       // account that failed recently and has not proven itself since
@@ -510,6 +541,8 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       });
       connection = availableConnections[0];
     }
+
+    if (connection) noteLeastBusyPick(connection.id);
 
     let proxyPayload = connection.providerSpecificData || {};
     const connPoolId = proxyPayload.proxyPoolId;
@@ -627,6 +660,7 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
     }
     return { shouldFallback: false, cooldownMs: 0 };
   }
+  noteLeastBusyRelease(connectionId, false);
   // Fail open: a locked or busy DB must not kill the request. If the read
   // fails, the lock just won't persist — the caller still falls back on
   // the cooldown computed from the status alone.
@@ -759,6 +793,10 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
  */
 export async function clearAccountError(connectionId, currentConnection, model = null) {
   if (!connectionId || connectionId === "noauth") return;
+  // Least-busy: the key's in-flight slot frees now that its request
+  // succeeded (streaming replies hold the slot until the stream ends,
+  // which is exactly the load least-busy must see).
+  noteLeastBusyRelease(connectionId, true);
   const conn = currentConnection._connection || currentConnection;
   const now = Date.now();
   const allLockKeys = Object.keys(conn).filter(k => k.startsWith("modelLock_"));

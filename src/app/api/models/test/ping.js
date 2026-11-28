@@ -1,5 +1,6 @@
-import { getApiKeys } from "@/lib/localDb";
+import { getInternalApiToken } from "@/lib/auth/internalToken.js";
 import { resolveProviderId } from "@/shared/constants/providers.js";
+import { getModelMeta } from "open-sse/config/providerModels.js";
 import { unwrapClineEnvelope } from "open-sse/shared/clineEnvelope.js";
 import { UPDATER_CONFIG } from "@/shared/constants/config";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
@@ -40,13 +41,12 @@ function createSilentWavFile() {
 }
 
 async function getInternalHeaders() {
+  // Router keys are hashed at rest, so a stored user key is no longer a
+  // usable plaintext credential. Use the server-side internal service
+  // token (accepted by validateApiKey, never exposed via API).
   let apiKey = null;
   try {
-    const keys = await getApiKeys();
-    // Prefer an unrestricted key so a dashboard model test is not refused just
-    // because the first key happens to be restricted.
-    const activeKeys = keys.filter((k) => k.isActive !== false);
-    apiKey = (activeKeys.find((k) => !k.access?.restricted) || activeKeys[0])?.key || null;
+    apiKey = await getInternalApiToken();
   } catch {}
 
   const headers = { "Content-Type": "application/json" };
@@ -268,15 +268,30 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
   }
 
   if (kind === "systemone") {
+    const slashIdx = typeof model === "string" ? model.indexOf("/") : -1;
+    const rawProvider = slashIdx > 0 ? model.slice(0, slashIdx) : "";
+    const rawModelId = slashIdx > 0 ? model.slice(slashIdx + 1) : model;
+    const resolvedProvider = rawProvider ? (resolveProviderId(rawProvider) || rawProvider) : "";
+    const meta = resolvedProvider ? (getModelMeta(resolvedProvider, rawModelId) || getModelMeta(rawProvider, rawModelId)) : null;
+    const isFieldsShape = meta?.payloadShape === "fields";
+
     const res = await fetch(`${baseUrl}/api/v1/systemone`, {
       method: "POST",
       headers,
       body: JSON.stringify({
         model,
         state: "Customer: I was charged twice for my order this morning.",
-        questions: {
-          probe: { type: "noul", instructions: "Is the customer reporting a billing problem?" },
-        },
+        ...(isFieldsShape
+          ? {
+              fields: {
+                probe: { type: "text", instructions: "Extract the billing issue reported by the customer." },
+              },
+            }
+          : {
+              questions: {
+                probe: { type: "noul", instructions: "Is the customer reporting a billing problem?" },
+              },
+            }),
       }),
       signal: AbortSignal.timeout(15000),
     });
@@ -290,9 +305,19 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
       return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 240)}` : ""}`, status: res.status };
     }
 
-    const hasAnswers = parsed?.answers && typeof parsed.answers === "object" && Object.keys(parsed.answers).length > 0;
+    const answerMap = isFieldsShape
+      ? (parsed?.fields || parsed?.values || parsed?.answers || parsed?.result)
+      : parsed?.answers;
+    const hasAnswers = answerMap && typeof answerMap === "object" && Object.keys(answerMap).length > 0;
     if (!hasAnswers) {
-      return { ok: false, latencyMs, status: res.status, error: "Provider returned no answers for this model" };
+      return {
+        ok: false,
+        latencyMs,
+        status: res.status,
+        error: isFieldsShape
+          ? "Provider returned no extracted fields for this model"
+          : "Provider returned no answers for this model",
+      };
     }
     return { ok: true, latencyMs, error: null, status: res.status };
   }

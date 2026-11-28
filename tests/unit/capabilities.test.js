@@ -265,8 +265,9 @@ describe("getCapabilitiesForModel — codebuddy-cn provider overrides", () => {
     expect(haiku55.contextWindow).toBe(1000000);
     expect(haiku55.maxOutput).toBe(128000);
 
-    // The canonical 5.5 entry is adaptive everywhere else, while 4.5 keeps the
-    // extended-thinking shape the haiku pattern describes.
+    // Upstream 0.5.119 made haiku-5-5 adaptive-only GLOBALLY (explicit caps
+    // row), so the global lookup is adaptive on every provider now; only
+    // other haiku ids still fall through to the budget pattern.
     expect(getCapabilitiesForModel(undefined, "claude-haiku-5-5").thinkingFormat).toBe("claude-adaptive");
     expect(getCapabilitiesForModel("claude", "claude-haiku-5-5").thinkingFormat).toBe("claude-adaptive");
     expect(getCapabilitiesForModel("opencode-go", "claude-haiku-4-5-20251001").thinkingFormat).toBe("claude-budget");
@@ -311,14 +312,28 @@ describe("OpenCode Free ids newer than the capability tables", () => {
 
   it("caps oc/deepseek-v4.1-flash-free at the real backend limit (~330k) instead of 1M", () => {
     const caps = getCapabilitiesForModel("opencode", "deepseek-v4.1-flash-free");
-    // The OpenCode Free backend rejects requests above ~330k prompt tokens (issue #5097).
-    // The published context_length must not exceed the real window, otherwise clients
-    // (VS Code Copilot etc.) never compact and hard-fail mid-session.
     expect(caps.contextWindow).toBeLessThanOrEqual(330000);
     expect(caps.maxOutput).toBeLessThanOrEqual(caps.contextWindow);
-    // Vision and reasoning should still be reported correctly.
     expect(caps.vision).toBe(true);
     expect(caps.reasoning).toBe(true);
+  });
+
+  it("resolves mixed-case vendor ids to the canonical exact entry (vision/pdf survive)", () => {
+    // dahl serves GLM-5.3-Flash mixed-case; the exact entry is lowercase.
+    // A case-sensitive miss used to fall through to the *glm-5* pattern (no
+    // vision), so the vision model was advertised as text-only and images
+    // were silently stripped.
+    expect(getCapabilitiesForModel("dahl", "zai-org/GLM-5.3-Flash")).toMatchObject({
+      vision: true,
+      pdf: true,
+      reasoning: true,
+      thinkingFormat: "zai",
+      contextWindow: 1000000,
+    });
+    expect(getCapabilitiesForModel("dahl", "glm-5.3-flash")).toMatchObject({ vision: true, pdf: true });
+    // Provider-override exact ids are case-insensitive too.
+    expect(getCapabilitiesForModel("opencode-go", "GLM-5.3-FLASH").thinkingFormat).toBe("openai");
+    expect(getCapabilitiesForModel("opencode-go", "glm-5.3-flash").thinkingFormat).toBe("openai");
   });
 
   it("keeps per-id modalities and limits instead of a generic floor", () => {

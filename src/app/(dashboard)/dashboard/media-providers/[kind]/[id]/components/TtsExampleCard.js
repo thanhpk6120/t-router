@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { Card } from "@/shared/components";
 import { AI_PROVIDERS, getProviderAlias } from "@/shared/constants/providers";
 import { getModelsByProviderId, getModelKind } from "@/shared/constants/models";
@@ -74,6 +75,18 @@ export function TtsExampleCard({ providerId }) {
     }
     return "";
   });
+
+  // Live model list (providers with config.modelsEndpoint); null → static list below
+  const [liveModels, setLiveModels] = useState(null);
+  useEffect(() => {
+    if (!config.modelsEndpoint) return;
+    let cancelled = false;
+    fetch(config.modelsEndpoint)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (!cancelled && d?.source === "live" && d.models?.length) setLiveModels(d.models); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [providerId, config.modelsEndpoint]);
 
   // Form state
   const [input, setInput]               = useState("Hello, this is a text to speech test.");
@@ -384,7 +397,8 @@ export function TtsExampleCard({ providerId }) {
               >
                 {(() => {
                   const ttsModels = getModelsByProviderId(providerId).filter(m => getModelKind(m) === "tts");
-                  return (ttsModels.length ? ttsModels : getModelsByProviderId(config.modelKey) || []).map((m) => (
+                  const list = (config.modelsEndpoint && liveModels) || (ttsModels.length ? ttsModels : getModelsByProviderId(config.modelKey) || []);
+                  return list.map((m) => (
                     <option key={m.id} value={m.id}>{m.name || m.id}</option>
                   ));
                 })()}
@@ -641,8 +655,8 @@ export function TtsExampleCard({ providerId }) {
         </div>
       </Card>
 
-      {/* Country Picker Modal */}
-      {modalOpen && (
+      {/* Country Picker Modal — portaled to document.body (see Modal.js) */}
+      {modalOpen && createPortal(
         <div
           className="fixed inset-0 z-50 flex items-end justify-center sm:items-center"
           style={{ backgroundColor: "rgba(0,0,0,0.6)", backdropFilter: "blur(2px)" }}
@@ -703,7 +717,8 @@ export function TtsExampleCard({ providerId }) {
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );

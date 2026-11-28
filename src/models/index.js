@@ -23,6 +23,8 @@ export {
   isDirectProxyActive,
   DIRECT_PROXY_ID,
   DIRECT_PROXY_NAME,
+  validateProxyUrl,
+  toPublicProxyPool,
   deleteProviderConnectionsByProvider,
   getCombos,
   getComboById,

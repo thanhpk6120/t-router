@@ -33,7 +33,7 @@ describe("exit-IP probe", () => {
 });
 
 describe("dashboard shows the proxy in use", () => {
-  const card = read("src/shared/components/NoAuthProxyCard.js");
+  const card = read("src/shared/components/ProviderProxyCard.js");
   const poolsPage = read("src/app/(dashboard)/dashboard/proxy-pools/page.js");
 
   it("the provider card summarises the effective proxy", () => {

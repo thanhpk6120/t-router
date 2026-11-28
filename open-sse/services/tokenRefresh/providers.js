@@ -3,9 +3,9 @@ import { OAUTH_ENDPOINTS, GITHUB_COPILOT, buildKimiHeaders } from "../../config/
 import { proxyAwareFetch } from "../../utils/proxyFetch.js";
 import { dedupRefresh } from "./dedup.js";
 import { buildExternalIdpRefreshParams } from "../../../src/lib/oauth/kiroExternalIdp.js";
+import { buildKiroIdentityHeaders } from "../../shared/kiroIdentity.js";
+import { resolveAwsRegion } from "../../../src/lib/oauth/constants/oauth.js";
 
-// OAuth/token endpoints are called from inside the account loop, so a hung
-// refresh stalls the whole request. Bound every refresh fetch.
 const TOKEN_REFRESH_TIMEOUT_MS = 30000;
 
 let _xaiServiceSingleton = null;
@@ -344,7 +344,10 @@ export async function refreshKiroToken(refreshToken, providerSpecificData, log, 
   const authMethod = providerSpecificData?.authMethod;
   const clientId = providerSpecificData?.clientId;
   const clientSecret = providerSpecificData?.clientSecret;
-  const region = providerSpecificData?.region;
+  // Region guard (rival-ref sweep 2026-11-19): the stored region is
+  // interpolated into the OIDC token endpoint below — only a valid AWS
+  // region (or the us-east-1 default) may reach the URL.
+  const region = resolveAwsRegion(providerSpecificData?.region);
 
   if (authMethod === "external_idp") {
     let refreshRequest;
@@ -392,7 +395,9 @@ export async function refreshKiroToken(refreshToken, providerSpecificData, log, 
 
   if (clientId && clientSecret) {
     const isIDC = authMethod === "idc";
-    const endpoint = isIDC && region
+    // region is already validated by resolveAwsRegion above, so it is
+    // always a real AWS region here — never interpolate it raw.
+    const endpoint = isIDC
       ? `https://oidc.${region}.amazonaws.com/token`
       : "https://oidc.us-east-1.amazonaws.com/token";
 
@@ -440,7 +445,7 @@ export async function refreshKiroToken(refreshToken, providerSpecificData, log, 
     headers: {
       "Content-Type": "application/json",
       Accept: "application/json",
-      "User-Agent": "kiro-cli/1.0.0",
+      ...buildKiroIdentityHeaders({ refreshToken }),
     },
     body: JSON.stringify({
       refreshToken: refreshToken,

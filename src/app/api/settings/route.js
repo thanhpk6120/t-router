@@ -1,10 +1,16 @@
-import { cookies } from "next/headers";
-import { setDashboardAuthCookie } from "@/lib/auth/dashboardSession";
 import { NextResponse } from "next/server";
+import { cookies } from "next/headers";
 import { getSettings, updateSettings } from "@/lib/localDb";
+import {
+  ensurePasswordReady,
+  getTokenVersion,
+  setDashboardAuthCookie,
+  verifyStoredPassword,
+} from "@/lib/auth/dashboardSession";
 import { applyOutboundProxyEnv } from "@/lib/network/outboundProxy";
 import { resetComboRotation } from "open-sse/services/combo.js";
 import { DATA_FILE } from "@/lib/db/paths.js";
+import { apiErrorResponse } from "@/lib/apiError.js";
 import { checkSsoOnlyGate, SSO_ONLY_MODES } from "@/lib/auth/ssoTestGate.js";
 import bcrypt from "bcryptjs";
 
@@ -17,12 +23,12 @@ const SETTINGS_RESPONSE_HEADERS = {
 // Secrets must never be mass-assigned from request body (CWE-915).
 // ssoLastTestOk is server-managed (SSO test gate) — a client must never be
 // able to forge a test pass through PATCH.
-const PROTECTED_SETTING_KEYS = ["password", "mitmSudoEncrypted", "ssoLastTestOk"];
+const PROTECTED_SETTING_KEYS = ["password", "tokenVersion", "mitmSudoEncrypted", "ssoLastTestOk", "internalApiKey"];
 
 export async function GET() {
   try {
     const settings = await getSettings();
-    const { password, oidcClientSecret, mitmSudoEncrypted, ...safeSettings } = settings;
+    const { password, oidcClientSecret, mitmSudoEncrypted, internalApiKey, ...safeSettings } = settings;
     safeSettings.oidcConfigured = !!(safeSettings.oidcIssuerUrl && safeSettings.oidcClientId && oidcClientSecret);
     // opt44: the SSO test-pass fingerprint is server-managed — never expose
     // it through the dashboard API. databasePath is the real server-side
@@ -41,7 +47,7 @@ export async function GET() {
     }, { headers: SETTINGS_RESPONSE_HEADERS });
   } catch (error) {
     console.log("Error getting settings:", error);
-    return NextResponse.json({ error: "Failed to get settings" }, { status: 500 });
+    return apiErrorResponse(error, { code: "settings_load_failed", message: "Failed to load settings. Please try again." });
   }
 }
 
@@ -59,15 +65,19 @@ export async function PATCH(request) {
       if (String(body.newPassword).length < 8) {
         return NextResponse.json({ error: "New password must be at least 8 characters" }, { status: 400 });
       }
-      const settings = await getSettings();
+      // First-boot/legacy migration first: a set INITIAL_PASSWORD is
+      // hashed into settings.password, so current-password verification
+      // below always runs against a bcrypt hash — there is no plaintext
+      // fallback list anymore.
+      const settings = await ensurePasswordReady();
       const currentHash = settings.password;
 
-      // Verify current password if it exists
+      // Verify current password if it exists (bcrypt-only).
       if (currentHash) {
         if (!body.currentPassword) {
           return NextResponse.json({ error: "Current password required" }, { status: 400 });
         }
-        const isValid = await bcrypt.compare(body.currentPassword, currentHash);
+        const isValid = await verifyStoredPassword(body.currentPassword, currentHash);
         if (!isValid) {
           return NextResponse.json({ error: "Invalid current password" }, { status: 401 });
         }
@@ -80,10 +90,12 @@ export async function PATCH(request) {
            return NextResponse.json({ error: "Invalid current password" }, { status: 401 });
         }
       }
+      // No password configured yet: first-time set, no current password needed.
 
       const salt = await bcrypt.genSalt(10);
       body.password = await bcrypt.hash(body.newPassword, salt);
       body.requireLogin = true;
+      body.tokenVersion = getTokenVersion(settings) + 1;
       delete body.newPassword;
       delete body.currentPassword;
     }
@@ -132,6 +144,7 @@ export async function PATCH(request) {
       }
     }
 
+    const passwordChanged = Object.prototype.hasOwnProperty.call(body, "password");
     const settings = await updateSettings(body);
 
     // Auto-issue dashboard auth_token cookie when requireLogin is true or new password set,
@@ -159,13 +172,25 @@ export async function PATCH(request) {
       resetComboRotation();
     }
 
-    const { password, oidcClientSecret, mitmSudoEncrypted, ...safeSettings } = settings;
+    if (
+      Object.prototype.hasOwnProperty.call(body, "claudeAutoPing") ||
+      Object.prototype.hasOwnProperty.call(body, "codexAutoPing")
+    ) {
+      // Keep the scheduler absent when no account opted in; load its provider graph only on demand.
+      import("@/shared/services/quotaAutoPing")
+        .then(({ configureQuotaAutoPing }) => {
+          configureQuotaAutoPing(settings);
+        })
+        .catch((error) => console.warn("[AutoPing] settings update failed:", error.message));
+    }
+
+    const { password, oidcClientSecret, mitmSudoEncrypted, internalApiKey, ...safeSettings } = settings;
     safeSettings.oidcConfigured = !!(safeSettings.oidcIssuerUrl && safeSettings.oidcClientId && oidcClientSecret);
     delete safeSettings.ssoLastTestOk;
     safeSettings.databasePath = DATA_FILE;
     return NextResponse.json(safeSettings, { headers: SETTINGS_RESPONSE_HEADERS });
   } catch (error) {
     console.log("Error updating settings:", error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return apiErrorResponse(error, { code: "settings_update_failed", message: "Failed to update settings. Please try again." });
   }
 }

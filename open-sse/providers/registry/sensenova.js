@@ -47,6 +47,7 @@ export default {
     { id: "deepseek-v4-flash", name: "DeepSeek V4 Flash" },
     { id: "glm-5.3", name: "GLM-5.3" },
     { id: "glm-5.2", name: "GLM-5.2" },
+    { id: "glm-5.3", name: "GLM-5.3" },
     { id: "kimi-k3", name: "Kimi K3" },
   ],
   serviceKinds: ["llm", "image", "imageToText"],

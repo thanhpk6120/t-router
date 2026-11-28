@@ -35,27 +35,39 @@ export async function getCustomModels() {
 
 // Atomic upsert inside transaction to prevent duplicate races.
 // Re-adding an existing model updates caps/name/transport without resetting omitted fields.
-// `capsOverride` is the model editor's sparse override (only the fields the
-// user set; {} = all Auto = clear). It is stored alongside the legacy `caps`
-// and never merged with it: the runtime and /api/models read capsOverride
-// only, so an old add-flow row ({vision, reasoning} defaults) can never
-// turn a detected capability off by accident.
-// Both the insert and the update path invalidate the models-list cache AND
-// the user-caps cache — the update path previously skipped invalidation, so
-// an edit to an existing row stayed invisible until the TTL expired.
-export async function addCustomModel({ providerAlias, id, type = "llm", name, caps, capsOverride, transport }) {
+// `capsOverride` preserves sparse model-editor overrides alongside `upstreamModelId`.
+export async function addCustomModel({ providerAlias, id, type = "llm", name, caps, capsOverride, transport, upstreamModelId }) {
   const k = customKey(providerAlias, id, type);
   const db = await getAdapter();
+  const cleanUpstream = typeof upstreamModelId === "string" && upstreamModelId.trim()
+    ? upstreamModelId.trim()
+    : null;
   let added = false;
   db.transaction(() => {
     const row = db.get(`SELECT value FROM kv WHERE scope = 'customModels' AND key = ?`, [k]);
     if (row) {
       const prev = parseJson(row.value) || {};
-      const next = { ...prev, ...(name ? { name } : {}), ...(caps ? { caps } : {}), ...(capsOverride !== undefined ? { capsOverride } : {}), ...(transport ? { transport } : {}) };
+      const next = {
+        ...prev,
+        ...(name ? { name } : {}),
+        ...(caps ? { caps } : {}),
+        ...(capsOverride !== undefined ? { capsOverride } : {}),
+        ...(transport ? { transport } : {}),
+        ...(cleanUpstream ? { upstreamModelId: cleanUpstream } : {}),
+      };
       db.run(`UPDATE kv SET value = ? WHERE scope = 'customModels' AND key = ?`, [stringifyJson(next), k]);
       return;
     }
-    const value = stringifyJson({ providerAlias, id, type, name: name || id, ...(caps ? { caps } : {}), ...(capsOverride !== undefined ? { capsOverride } : {}), ...(transport ? { transport } : {}) });
+    const value = stringifyJson({
+      providerAlias,
+      id,
+      type,
+      name: name || id,
+      ...(caps ? { caps } : {}),
+      ...(capsOverride !== undefined ? { capsOverride } : {}),
+      ...(transport ? { transport } : {}),
+      ...(cleanUpstream ? { upstreamModelId: cleanUpstream } : {}),
+    });
     db.run(`INSERT INTO kv(scope, key, value) VALUES('customModels', ?, ?)`, [k, value]);
     added = true;
   });

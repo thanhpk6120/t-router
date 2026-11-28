@@ -3,12 +3,7 @@ import { FORMATS } from "../formats.js";
 import { adjustMaxTokens } from "../formats/maxTokens.js";
 import { encodeDataUri } from "../concerns/image.js";
 import { ROLE, OPENAI_BLOCK, CLAUDE_BLOCK } from "../schema/index.js";
-import { collapseTextParts } from "../concerns/message.js";
-
-function stripAnthropicBillingHeader(text) {
-  if (typeof text !== "string") return "";
-  return text.replace(/^x-anthropic-billing-header:[^\n]*(?:\r?\n)?/i, "");
-}
+import { collapseTextParts, stripAnthropicBillingHeader } from "../concerns/message.js";
 
 // Convert Claude request to OpenAI format
 export function claudeToOpenAIRequest(model, body, stream, credentials, opts = {}) {
@@ -28,7 +23,12 @@ export function claudeToOpenAIRequest(model, body, stream, credentials, opts = {
     result.temperature = body.temperature;
   }
 
-  // System message
+  // System message. A cache_control marker on a system block is carried
+  // through as array content: a plain string cannot hold one, and the
+  // downstream filterToOpenAIFormat keeps the array (with the marker) only
+  // for providers whose preserveCacheControl quirk opts in — every other
+  // provider gets the marker stripped and the parts collapsed back to a
+  // string, exactly as before.
   if (body.system) {
     let systemContent = Array.isArray(body.system)
       ? body.system.map(s => stripAnthropicBillingHeader(s.text || "")).filter(Boolean).join("\n")
@@ -186,13 +186,39 @@ function convertClaudeMessage(msg, opts = {}) {
     const parts = [];
     const toolCalls = [];
     const toolResults = [];
+    let reasoningText = "";
+    const redactedThinking = [];
 
     for (const block of msg.content) {
       switch (block.type) {
         case CLAUDE_BLOCK.TEXT:
-          parts.push({ type: OPENAI_BLOCK.TEXT, text: block.text,
-            ...(opts.preserveCacheControl && block.cache_control ? { cache_control: block.cache_control } : {}),
+          // Carry the client's cache_control through: the downstream
+          // filterToOpenAIFormat preserves it only for providers that opt
+          // in via preserveCacheControl (e.g. alicode/DashScope) and strips
+          // it for everyone else. collapseTextParts keeps marked parts as
+          // an array — a string could not hold the marker.
+          parts.push({
+            type: OPENAI_BLOCK.TEXT,
+            text: block.text,
+            ...(opts.preserveCacheControl && block.cache_control ? { cache_control: { ...block.cache_control } } : {}),
           });
+          break;
+
+        case CLAUDE_BLOCK.THINKING:
+          // Caller-sent thinking (e.g. Claude Code history) used to fall
+          // through silently, losing the reasoning on the bridge leg. Carry
+          // the text as reasoning_content on the assistant message.
+          if (typeof block.thinking === "string" && block.thinking) {
+            reasoningText += (reasoningText ? "\n" : "") + block.thinking;
+          }
+          break;
+
+        case CLAUDE_BLOCK.REDACTED_THINKING:
+          // No plaintext form exists; keep the encrypted blob restorable in
+          // provider_specific_fields instead of dropping it.
+          if (block.data) {
+            redactedThinking.push({ data: block.data });
+          }
           break;
 
         case CLAUDE_BLOCK.IMAGE:
@@ -218,6 +244,11 @@ function convertClaudeMessage(msg, opts = {}) {
           break;
 
         case CLAUDE_BLOCK.TOOL_RESULT: {
+          // NOTE: a cache_control on the tool_result block is deliberately
+          // NOT carried here. The OpenAI tool role is text-only — there is
+          // no content-block array to hold the marker — and the downstream
+          // filter returns tool messages as-is, so attaching it to the tool
+          // message would leak it to providers that do not support caching.
           let resultContent = "";
           const resultImages = [];
           if (typeof block.content === "string") {
@@ -269,16 +300,42 @@ function convertClaudeMessage(msg, opts = {}) {
       if (parts.length > 0) {
         result.content = collapseTextParts(parts, opts);
       }
+      if (reasoningText) {
+        result.reasoning_content = reasoningText;
+      }
+      if (redactedThinking.length > 0) {
+        result.provider_specific_fields = { redacted_thinking: redactedThinking };
+      }
       result.tool_calls = toolCalls;
       return result;
     }
 
     // Return content
     if (parts.length > 0) {
-      return {
+      const result = {
         role,
         content: collapseTextParts(parts, opts)
       };
+      if (reasoningText) {
+        result.reasoning_content = reasoningText;
+      }
+      if (redactedThinking.length > 0) {
+        result.provider_specific_fields = { redacted_thinking: redactedThinking };
+      }
+      return result;
+    }
+
+    // Thinking-only message: the reasoning is the whole content — it must not
+    // vanish into a null message.
+    if (reasoningText || redactedThinking.length > 0) {
+      const result = { role: ROLE.ASSISTANT };
+      if (reasoningText) {
+        result.reasoning_content = reasoningText;
+      }
+      if (redactedThinking.length > 0) {
+        result.provider_specific_fields = { redacted_thinking: redactedThinking };
+      }
+      return result;
     }
     
     // Empty content array

@@ -32,7 +32,8 @@ function maskProxyUrl(rawUrl) {
 }
 
 
-export default function NoAuthProxyCard({ providerId, isNoAuth = false }) {
+export default function ProviderProxyCard({ providerId, variant = "provider", isNoAuth: isNoAuthProp, onSaved = null }) {
+  const isNoAuth = isNoAuthProp !== undefined ? isNoAuthProp : variant === "noauth";
   const [proxyPools, setProxyPools] = useState([]);
   const [proxyPoolId, setProxyPoolId] = useState(NONE_PROXY_POOL_VALUE);
   const [rotateStrategy, setRotateStrategy] = useState("none");
@@ -108,12 +109,14 @@ export default function NoAuthProxyCard({ providerId, isNoAuth = false }) {
       });
       setSavedFlash(true);
       setTimeout(() => setSavedFlash(false), 1500);
+      if (typeof onSaved === "function") onSaved();
     } catch (e) {
       console.log("Save proxy config error:", e);
     } finally {
       setSaving(false);
     }
-  }, [providerId, proxySource, rotateStatusesInput]);
+    if (typeof onSaved === "function") onSaved();
+  }, [providerId, proxySource, rotateStatusesInput, onSaved]);
 
   const handleToggleActive = async (val) => {
     setProviderActive(val);
@@ -499,7 +502,9 @@ export default function NoAuthProxyCard({ providerId, isNoAuth = false }) {
   );
 }
 
-NoAuthProxyCard.propTypes = {
+ProviderProxyCard.propTypes = {
   providerId: PropTypes.string.isRequired,
   isNoAuth: PropTypes.bool,
+  variant: PropTypes.oneOf(["provider", "noauth"]),
+  onSaved: PropTypes.func,
 };

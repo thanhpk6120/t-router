@@ -57,6 +57,7 @@ export {
   getProxyPools, getProxyPoolById,
   createProxyPool, updateProxyPool, deleteProxyPool,
   isDirectProxyActive, DIRECT_PROXY_ID, DIRECT_PROXY_NAME,
+  validateProxyUrl, toPublicProxyPool,
 } from "./repos/proxyPoolsRepo.js";
 
 // API keys
@@ -68,6 +69,7 @@ export {
 export {
   getCombos, getComboById, getComboByName,
   createCombo, updateCombo, deleteCombo,
+  COMBO_CONTEXT_WINDOW_MODES, cleanComboContextWindow, resolveComboContextWindow,
 } from "./repos/combosRepo.js";
 
 // Aliases (model + custom + mitm)
@@ -87,10 +89,8 @@ export {
   getInjectModelPrompts, setInjectModelPrompt, deleteInjectModelPrompt,
   getInjectUserPrompts, setInjectUserPrompt, deleteInjectUserPrompt,
   getInjectKeyModelPrompts, setInjectKeyModelPrompt, deleteInjectKeyModelPrompt,
-  getInjectVariants, setInjectVariant, deleteInjectVariant, migrateModelPromptsToVariants,
-  isReservedVariantName,
-  getInjectGlobal, setInjectGlobal, resolvePromptInjections, resolvePromptInjectionMeta,
-  resolveVariantSampling, applyVariantSampling, cleanSamplingParams,
+  getInjectVariants, setInjectVariant, deleteInjectVariant, migrateModelPromptsToVariants, isReservedVariantName,
+  getInjectGlobal, setInjectGlobal, resolvePromptInjections, resolvePromptInjectionMeta, resolveVariantSampling, applyVariantSampling, cleanSamplingParams, cleanEntry,
   getPromptTemplates, upsertPromptTemplate, deletePromptTemplate,
   getInjectRules, setInjectRules, upsertInjectRule, deleteInjectRule, cleanRule,
 } from "./repos/promptInjectRepo.js";
@@ -101,7 +101,8 @@ export {
 // Key Quotas (T Router)
 export {
   getKeyQuota, getAllKeyQuotas, setKeyQuota, deleteKeyQuota,
-  getKeyUsageInWindow, checkKeyQuota,
+  getKeyUsageInWindow, getKeyCostInWindow, checkKeyQuota,
+  resetKeyQuota, isLifetimeQuota,
 } from "./repos/keyQuotaRepo.js";
 
 // Key Limits (T Router) — per-key RPM/TPM/RPH/RPD/concurrency config

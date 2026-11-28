@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import { apiErrorResponse } from "@/lib/apiError";
 import { createProxyPool } from "@/models";
+import { buildCloudflareWorkerUploadRequest } from "@/lib/cloudflare-worker-upload";
 
 // Relay worker source code deployed to Cloudflare
 const RELAY_WORKER_CODE = `
@@ -37,10 +39,7 @@ export default {
         headers: response.headers,
       });
     } catch (error) {
-      return new Response(JSON.stringify({ error: error.message }), {
-        status: 502,
-        headers: { "content-type": "application/json" },
-      });
+    return apiErrorResponse(error, { code: "proxy_deploy_relay_failed", message: "Deploy request failed", status: 502 });
     }
   },
 };
@@ -60,22 +59,24 @@ export async function POST(request) {
 
     // 1. Upload Worker Script
     const workerScriptUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/scripts/${projectName}`;
-    
-    // Cloudflare requires multipart/form-data for worker script upload
-    const formData = new FormData();
-    formData.append("index.js", new Blob([RELAY_WORKER_CODE], { type: "application/javascript+module" }), "index.js");
-    formData.append("metadata", new Blob([JSON.stringify({
-      main_module: "index.js",
-      compatibility_date: "2024-03-20",
-      observability: { enabled: true }
-    })], { type: "application/json" }), "metadata.json");
+
+    const { body: uploadBody, contentType: uploadContentType } = buildCloudflareWorkerUploadRequest({
+      scriptName: "index.js",
+      scriptContent: RELAY_WORKER_CODE,
+      bindings: [],
+      metadata: {
+        compatibility_date: "2024-03-20",
+        observability: { enabled: true },
+      },
+    });
 
     const uploadRes = await fetch(workerScriptUrl, {
       method: "PUT",
       headers: {
         Authorization: `Bearer ${apiToken}`,
+        "Content-Type": uploadContentType,
       },
-      body: formData,
+      body: uploadBody,
     });
 
     if (!uploadRes.ok) {
@@ -140,6 +141,6 @@ export async function POST(request) {
     return NextResponse.json({ proxyPool, deployUrl }, { status: 201 });
   } catch (error) {
     console.log("Error deploying Cloudflare relay:", error);
-    return NextResponse.json({ error: error.message || "Deploy failed" }, { status: 500 });
+    return apiErrorResponse(error, { code: "cloudflare_deploy_failed", message: "Deploy failed" });
   }
 }

@@ -4,6 +4,7 @@ import {
   getProviderConnections,
   getProxyPoolById,
   updateProxyPool,
+  validateProxyUrl,
 } from "@/models";
 import { parseProxyShorthand } from "../route.js";
 
@@ -30,6 +31,10 @@ function normalizeProxyPoolUpdate(body = {}) {
     proxyUrl = parseProxyShorthand(proxyUrl);
     if (!proxyUrl) {
       return { error: "Proxy URL is required" };
+    }
+    const schemeError = validateProxyUrl(proxyUrl);
+    if (schemeError) {
+      return { error: schemeError };
     }
     updates.proxyUrl = proxyUrl;
   }

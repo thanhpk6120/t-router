@@ -1,4 +1,5 @@
 import { saveRequestUsage, appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
+import { buildClientMeta } from "@/shared/utils/clientMeta.js";
 import { COLORS } from "../../utils/stream.js";
 import { canonicalizeUsage } from "../../utils/usageTracking.js";
 
@@ -80,6 +81,14 @@ export function extractUsageFromResponse(responseBody) {
 }
 
 export function buildRequestDetail(base, overrides = {}) {
+  // Spam/abuse attribution: client IP + country come from the caller's
+  // plain-object headers (clientRawRequest.headers); the key is masked at
+  // record time — the full key never lands in the detail JSON.
+  // Fail-open: attribution must never break detail recording.
+  let attribution = { clientIp: "unknown", country: "unknown", apiKeyMasked: null };
+  try {
+    attribution = buildClientMeta(base.clientRawRequest?.headers || null, base.apiKey);
+  } catch { /* keep unknown attribution */ }
   return {
     provider: base.provider || "unknown",
     model: base.model || "unknown",
@@ -99,6 +108,9 @@ export function buildRequestDetail(base, overrides = {}) {
     ...(base.combo ? { combo: base.combo } : {}),
     ...(base.proxy ? { proxy: base.proxy } : {}),
     status: base.status || "success",
+    clientIp: attribution.clientIp,
+    country: attribution.country,
+    apiKeyMasked: attribution.apiKeyMasked,
     ...overrides
   };
 }
@@ -106,10 +118,10 @@ export function buildRequestDetail(base, overrides = {}) {
 // Build the "done" summary in plain words (T Router): total time,
 // time to first token, token counts with thousands separators, cache hits.
 export function formatDoneLine({ usage, latency }) {
-  const u = usage || {};
+  const u = canonicalizeUsage(usage) || usage || {};
   const inTok = u.prompt_tokens ?? u.input_tokens ?? 0;
   const outTok = u.completion_tokens ?? u.output_tokens ?? 0;
-  const cacheRead = u.cache_read_input_tokens ?? u.cached_tokens ?? u.prompt_tokens_details?.cached_tokens ?? 0;
+  const cacheRead = u.cached_tokens ?? u.cache_read_input_tokens ?? u.prompt_tokens_details?.cached_tokens ?? 0;
   const cacheCreate = u.cache_creation_input_tokens ?? 0;
   const fmtMs = (n) => {
     const v = Number(n) || 0;
@@ -126,7 +138,7 @@ export function formatDoneLine({ usage, latency }) {
   return parts.join(" · ");
 }
 
-export function saveUsageStats({ provider, model, tokens, connectionId, apiKey, endpoint, label = "USAGE", silent = false, requestId = null, latencyMs = null, proxy = null, combo = null }) {
+export function saveUsageStats({ provider, model, tokens, connectionId, apiKey, endpoint, label = "USAGE", silent = false, requestId = null, latencyMs = null, proxy = null, combo = null, clientRawRequest = null }) {
   if (!tokens || typeof tokens !== "object") return;
 
   const inTokens = tokens.input_tokens ?? tokens.prompt_tokens ?? 0;
@@ -147,6 +159,14 @@ export function saveUsageStats({ provider, model, tokens, connectionId, apiKey, 
     completion_tokens: tokens.completion_tokens ?? tokens.output_tokens ?? 0
   };
 
+  // Spam/abuse attribution rides into usageHistory.meta via saveRequestUsage
+  // (client IP + country from the caller's headers; key masked there).
+  // Fail-open: attribution must never break usage recording.
+  let attribution = { clientIp: "unknown", country: "unknown" };
+  try {
+    attribution = buildClientMeta(clientRawRequest?.headers || null, apiKey);
+  } catch { /* keep unknown attribution */ }
+
   saveRequestUsage({
     provider: provider || "unknown",
     model: model || "unknown",
@@ -159,5 +179,7 @@ export function saveUsageStats({ provider, model, tokens, connectionId, apiKey, 
     latencyMs: Number.isFinite(latencyMs) ? Math.round(latencyMs) : undefined,
     ...(proxy ? { proxy } : {}),
     ...(combo ? { combo } : {}),
+    clientIp: attribution.clientIp,
+    country: attribution.country,
   }).catch(() => {});
 }

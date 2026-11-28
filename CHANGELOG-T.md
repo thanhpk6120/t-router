@@ -5,6 +5,11 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.5.123-pro.31-t.1 (2026-11-28)
+
+- Synced upstream updates from **9router** (`0.5.123`: Gemini 4 Hydrogen/Carbon/Argon/Neon, NVIDIA embeddings + 1M Nemotron 3 Ultra, Cloudflare AI catalog pruning & Clairic `fields`, OpenDesign Go, DeepRelay, QwenCloud, Kiro IDE identity & CreateResponse fallback, Claude billing header strip) and **9router-pro** (`0.5.109-pro.31`: Admin & Spam dashboards, prompt injection combo scope, least-busy routing, live context windows, proxy URL at-rest encryption, ProviderProxyCard).
+- Preserved all T-Router features: Universal Proxy Pools & rotation (`rotateLink`, `proxyRotateStatuses`), `customNodeFallback`, TTFT gate & timeout ladder, combo reordering, `T-Router` branding (`#3B82F6`), `~/.trouter` data directory, and port `20126`.
+
 ## 0.5.119-pro.26-t.13 (2026-11-15)
 
 ### Proxy routing is per-provider and never silently leaves a configured proxy

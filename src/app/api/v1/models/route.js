@@ -7,9 +7,10 @@ import {
   isAnthropicCompatibleProvider,
   isOpenAICompatibleProvider,
 } from "@/shared/constants/providers";
-import { getProviderConnections, getCombos, getCustomModels, getModelAliases, getInjectVariants } from "@/lib/localDb";
+import { getProviderConnections, getCombos, getCustomModels, getModelAliases, getInjectVariants, resolveComboContextWindow } from "@/lib/localDb";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
 import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
+import { enforceBlockedIp } from "@/lib/spamAbuse.js";
 import { AUTO_INTENTS } from "@/sse/services/autoRouting.js";
 import { isModelDisabled } from "@/sse/services/model.js";
 import { getModelsListCache, setModelsListCache } from "@/sse/services/modelsListCache.js";
@@ -26,6 +27,7 @@ import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
+import { fetchLiveModelFeed, findLiveLimits } from "@/lib/liveModelFeed";
 
 // Qoder shares one live resolver across intl (qoder) and CN (qoder-cn); the
 // credentials carry the provider id so qoderModels picks the right region's
@@ -61,7 +63,11 @@ function comboSeatCapabilities(seat) {
   const slash = seat.indexOf("/");
   if (slash <= 0) return null;
   const alias = seat.slice(0, slash);
-  return getCapabilitiesForModel(ALIAS_TO_PROVIDER_ID[alias] || alias, seat.slice(slash + 1));
+  // Strip a trailing thinking-level override like "(max)" or "(high)" before the
+  // capability lookup — it is not part of the model id. Otherwise the lookup
+  // misses the provider-scoped catalog entry and falls through to a default.
+  const model = seat.slice(slash + 1).replace(/\([^()]+\)\s*$/, "").trim();
+  return getCapabilitiesForModel(ALIAS_TO_PROVIDER_ID[alias] || alias, model);
 }
 
 // A combo/variant seat is servable with zero stored connections when its
@@ -81,6 +87,38 @@ function isNoAuthSeat(seat) {
 // returns { models: [{ id, name? }, ...] } | null on failure.
 // Adding a provider here makes /v1/models prefer the live catalog for it.
 const LIVE_MODEL_RESOLVERS = {
+  opencode: async (conn) => {
+    try {
+      const res = await fetch("https://opencode.ai/zen/v1/models", {
+        headers: { "x-opencode-client": "desktop" },
+        cache: "no-store",
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const raw = Array.isArray(data?.models) ? data.models : Array.isArray(data?.data) ? data.data : [];
+      const KNOWN_FREE = new Set(["big-pickle"]);
+      const DEAD = new Set(["deepseek-v4-flash-free"]);
+      const models = raw
+        .filter((m) => {
+          const id = m?.id || m?.name;
+          if (typeof id !== "string") return false;
+          return id.endsWith("-free") || KNOWN_FREE.has(id);
+        })
+        .filter((m) => !DEAD.has(m?.id || m?.name))
+        .map((m) => {
+          const id = m.id || m.name;
+          const caps = {};
+          if (m.limit?.context) caps.contextWindow = m.limit.context;
+          if (m.limit?.output) caps.maxOutput = m.limit.output;
+          if (m.capabilities?.reasoning?.supported) caps.reasoning = true;
+          if (m.capabilities?.tools?.supported) caps.tools = true;
+          return { id, name: m.name || id, capabilities: Object.keys(caps).length ? caps : undefined };
+        });
+      return models.length ? { models } : null;
+    } catch {
+      return null;
+    }
+  },
   kiro: async (conn) => {
     const result = await resolveKiroModels({
       accessToken: conn.accessToken,
@@ -185,12 +223,7 @@ const LIVE_MODEL_RESOLVERS = {
   },
 };
 
-const parseOpenAIStyleModels = (data) => {
-  if (Array.isArray(data)) return data;
-  return data?.data || data?.models || data?.results || [];
-};
-
-// Header sent by fetchCompatibleModelIds to detect cross-instance /models fetches
+// Header sent by fetchCompatibleModelFeed to detect cross-instance /models fetches
 // and break recursive loops between 9router instances connected to each other.
 const INTERNAL_MODELS_FETCH_HEADER = "x-9r-internal-models-fetch";
 
@@ -214,24 +247,42 @@ function modelKind(model) {
   return MODEL_TYPE_TO_KIND[k] || LLM_KIND;
 }
 
+// Build an id -> kind map where a model id listed under several kinds keeps
+// the LLM entry. The static registry lists a few flagship ids twice — once
+// as an LLM and once as an stt/transcription variant of the same model
+// (gemini-2.5-pro/flash/flash-lite). A naive last-wins Map recorded them as
+// stt and dropped them from the /v1/models LLM list entirely.
+function buildKindById(models) {
+  const map = new Map();
+  for (const m of models || []) {
+    if (!m?.id) continue;
+    const k = modelKind(m);
+    const prev = map.get(m.id);
+    if (prev === undefined) map.set(m.id, k);
+    else if (prev !== LLM_KIND && k === LLM_KIND) map.set(m.id, LLM_KIND);
+  }
+  return map;
+}
+
 // For dynamic/unknown model IDs (compatible providers, alias map, custom models)
 // fall back to provider-level kind matching when per-model type is unavailable.
 function inferKindFromUnknownModelId(modelId) {
   const lower = String(modelId).toLowerCase();
-  if (/embed/.test(lower)) return "embedding";
+  if (/embed|bge-|voyage|e5-|nomic-embed/.test(lower)) return "embedding";
+  if (/whisper|parakeet/.test(lower)) return "stt";
   if (/tts|speech|audio|voice/.test(lower)) return "tts";
   if (/image|imagen|dall-?e|flux|sdxl|sd-|stable-diffusion/.test(lower)) return "image";
   return LLM_KIND;
 }
 
-async function fetchCompatibleModelIds(connection) {
-  if (!connection?.apiKey) return [];
+async function fetchCompatibleModelFeed(connection) {
+  if (!connection?.apiKey) return null;
 
   const baseUrl = typeof connection?.providerSpecificData?.baseUrl === "string"
     ? connection.providerSpecificData.baseUrl.trim().replace(/\/$/, "")
     : "";
 
-  if (!baseUrl) return [];
+  if (!baseUrl) return null;
 
   let url = `${baseUrl}/models`;
   const headers = {
@@ -250,35 +301,16 @@ async function fetchCompatibleModelIds(connection) {
     headers["anthropic-version"] = "2023-06-01";
     headers.Authorization = `Bearer ${connection.apiKey}`;
   } else {
-    return [];
+    return null;
   }
 
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
-    const response = await fetch(url, {
-      method: "GET",
-      headers: { ...headers, [INTERNAL_MODELS_FETCH_HEADER]: "1" },
-      cache: "no-store",
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
-
-    if (!response.ok) return [];
-
-    const data = await response.json();
-    const rawModels = parseOpenAIStyleModels(data);
-
-    return Array.from(
-      new Set(
-        rawModels
-          .map((model) => model?.id || model?.name || model?.model)
-          .filter((modelId) => typeof modelId === "string" && modelId.trim() !== "")
-      )
-    );
-  } catch {
-    return [];
-  }
+  // The feed carries ids AND limits; the fetcher caches ~5 min per
+  // credential and returns null on any failure, so the caller falls back
+  // to the static registry without ever emptying the provider.
+  return fetchLiveModelFeed({
+    url,
+    headers: { ...headers, [INTERNAL_MODELS_FETCH_HEADER]: "1" },
+  });
 }
 
 // Provider matches kindFilter when its serviceKinds intersect the requested kinds.
@@ -303,7 +335,7 @@ function comboMatchesKinds(combo, kindFilter) {
 // treated as a literal model and publishes the 200k floor. Expand nested
 // names (cycle-guarded) so the published window is the true min across the
 // whole chain.
-function comboSeatLimits(combo, combosByName, visiting = new Set()) {
+function comboSeatLimits(combo, combosByName, { visiting = new Set(), resolveSeatCaps = comboSeatCapabilities } = {}) {
   const name = typeof combo?.name === "string" ? combo.name : null;
   if (name) {
     if (visiting.has(name)) return { contextWindow: undefined, maxOutput: undefined };
@@ -311,6 +343,7 @@ function comboSeatLimits(combo, combosByName, visiting = new Set()) {
   }
 
   let contextWindow = Infinity;
+  let maxContextWindow = -Infinity;
   let maxOutput = Infinity;
   try {
     for (const seat of Array.isArray(combo?.models) ? combo.models : []) {
@@ -319,22 +352,36 @@ function comboSeatLimits(combo, combosByName, visiting = new Set()) {
       if (slash <= 0) {
         const nested = combosByName.get(seat);
         if (nested) {
-          const nestedLimits = comboSeatLimits(nested, combosByName, visiting);
-          if (Number.isFinite(nestedLimits.contextWindow)) contextWindow = Math.min(contextWindow, nestedLimits.contextWindow);
+          const nestedLimits = comboSeatLimits(nested, combosByName, { visiting, resolveSeatCaps });
+          if (Number.isFinite(nestedLimits.contextWindow)) {
+            contextWindow = Math.min(contextWindow, nestedLimits.contextWindow);
+            maxContextWindow = Math.max(maxContextWindow, nestedLimits.contextWindow);
+          }
           if (Number.isFinite(nestedLimits.maxOutput)) maxOutput = Math.min(maxOutput, nestedLimits.maxOutput);
           continue;
         }
       }
-      const caps = comboSeatCapabilities(seat) || getCapabilitiesForModel(null, seat);
-      if (Number.isFinite(caps?.contextWindow)) contextWindow = Math.min(contextWindow, caps.contextWindow);
+      const caps = resolveSeatCaps(seat) || getCapabilitiesForModel(null, seat);
+      if (Number.isFinite(caps?.contextWindow)) {
+        contextWindow = Math.min(contextWindow, caps.contextWindow);
+        maxContextWindow = Math.max(maxContextWindow, caps.contextWindow);
+      }
       if (Number.isFinite(caps?.maxOutput)) maxOutput = Math.min(maxOutput, caps.maxOutput);
     }
   } finally {
     if (name) visiting.delete(name);
   }
 
+  // Context-window mode (rival-ref sweep 2026-11-19): "min" (default)
+  // advertises the smallest member's window; "max" the largest;
+  // "custom" the stored value. A nested combo already resolved its own
+  // mode, so the parent's min/max aggregates the nested effective values.
+  const effectiveWindow = resolveComboContextWindow(
+    combo?.contextWindowMode, combo?.contextWindow, contextWindow, maxContextWindow
+  );
+
   return {
-    contextWindow: Number.isFinite(contextWindow) ? contextWindow : undefined,
+    contextWindow: effectiveWindow,
     maxOutput: Number.isFinite(maxOutput) ? maxOutput : undefined,
   };
 }
@@ -345,7 +392,7 @@ function comboSeatLimits(combo, combosByName, visiting = new Set()) {
  */
 export async function buildModelsList(kindFilter, options = {}) {
   // When this header is present, the /v1/models request came from another
-  // 9router instance's fetchCompatibleModelIds — skip dynamic fetch to break
+  // 9router instance's fetchCompatibleModelFeed — skip dynamic fetch to break
   // cross-instance recursive loops.
   const skipDynamicFetch = options.skipDynamicFetch === true;
   let connections = [];
@@ -431,6 +478,60 @@ export async function buildModelsList(kindFilter, options = {}) {
   // Lookup map so aggregateComboCapabilities can recursively resolve nested combos
   const comboByName = Object.fromEntries(combos.map((c) => [c.name, c.models]));
 
+  // Live /v1/models feeds for OpenAI/Anthropic-compatible nodes (Go PR #1261
+  // pattern): the gateway's own context_length / max_completion_tokens beat
+  // the static pattern tables. Fetched concurrently, cached ~5 min per
+  // credential inside the fetcher; any failure leaves the provider out of
+  // this map and the static registry decides, exactly as before. Skipped
+  // entirely on cross-instance fetches (skipDynamicFetch) so two 9router
+  // instances pointed at each other cannot recurse.
+  const liveFeedByProvider = new Map();
+  if (!skipDynamicFetch) {
+    const feedEntries = [...activeConnectionByProvider.entries()].filter(([providerId, conn]) =>
+      (isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId))
+      && typeof conn?.apiKey === "string" && conn.apiKey !== ""
+      && typeof conn?.providerSpecificData?.baseUrl === "string"
+      && conn.providerSpecificData.baseUrl.trim() !== ""
+    );
+    if (feedEntries.length) {
+      const settled = await Promise.all(feedEntries.map(async ([providerId, conn]) => {
+        try {
+          return [providerId, await fetchCompatibleModelFeed(conn)];
+        } catch (err) {
+          console.log(`Live model feed failed for ${providerId}: ${err?.message || err}`);
+          return [providerId, null];
+        }
+      }));
+      for (const [providerId, feed] of settled) if (feed) liveFeedByProvider.set(providerId, feed);
+    }
+  }
+
+  // Live limits for one combo seat ("alias/model"), resolved through the
+  // same alias -> provider map the static path uses. A seat whose provider
+  // has no live feed (or a custom prefix the alias map cannot resolve)
+  // returns null and the static capabilities decide.
+  const liveLimitsForSeat = (seat) => {
+    if (typeof seat !== "string") return null;
+    const slash = seat.indexOf("/");
+    if (slash <= 0) return null;
+    const providerId = ALIAS_TO_PROVIDER_ID[seat.slice(0, slash)] || seat.slice(0, slash);
+    const feed = liveFeedByProvider.get(providerId);
+    return feed ? findLiveLimits(feed.limits, seat.slice(slash + 1)) : null;
+  };
+  // Seat capabilities with live limits merged over the static ones, so a
+  // combo's `capabilities` block and its snake_case limits agree — agent
+  // clients reading either shape get the same window.
+  const liveSeatCapabilities = (seat) => {
+    const base = comboSeatCapabilities(seat);
+    const live = liveLimitsForSeat(seat);
+    if (!live) return base;
+    return {
+      ...(base || {}),
+      ...(Number.isFinite(live.contextWindow) ? { contextWindow: live.contextWindow } : {}),
+      ...(Number.isFinite(live.maxOutput) ? { maxOutput: live.maxOutput } : {}),
+    };
+  };
+
   // Combos first (filtered by kind). Web combos expose `kind` so AI knows search vs fetch.
   for (const combo of combos) {
     if (!comboMatchesKinds(combo, kindFilter)) continue;
@@ -458,13 +559,9 @@ export async function buildModelsList(kindFilter, options = {}) {
     if (combo.kind === "webSearch" || combo.kind === "webFetch") {
       entry.kind = combo.kind;
     } else {
-      const comboCaps = aggregateComboCapabilities(activeComboMembers, comboByName, comboSeatCapabilities);
+      const comboCaps = aggregateComboCapabilities(activeComboMembers, comboByName, liveSeatCapabilities);
       if (comboCaps) entry.capabilities = comboCaps;
-      // Any seat can serve the request, so the only window a combo can promise is
-      // its smallest. Combo entries were the only models on this endpoint that
-      // published no limits at all, which leaves a client to guess from the name —
-      // and it guesses high (see the snake_case note on the per-provider path).
-      const { contextWindow, maxOutput } = comboSeatLimits({ ...combo, models: activeComboMembers }, combosByName);
+      const { contextWindow, maxOutput } = comboSeatLimits({ ...combo, models: activeComboMembers }, combosByName, { resolveSeatCaps: liveSeatCapabilities });
       if (Number.isFinite(contextWindow)) entry.context_length = contextWindow;
       if (Number.isFinite(maxOutput)) entry.max_completion_tokens = maxOutput;
     }
@@ -477,15 +574,32 @@ export async function buildModelsList(kindFilter, options = {}) {
   // above already lists it) so the transition never duplicates ids.
   // Listed regardless of `enabled` — `enabled` only gates prompt
   // injection, not routability (same as their backing combos were).
+  // PATCH-ABCE (C): a variant may be backed by a combo name (no "/") —
+  // list it too; capabilities come from the combo's first member when
+  // the backing is a combo, else from the provider/model.
   if (kindFilter.includes(LLM_KIND)) {
     const variants = await getInjectVariants().catch(() => ({}));
     for (const [name, entry] of Object.entries(variants)) {
       if (combosByName.has(name)) continue;
-      if (typeof entry?.model !== "string" || !entry.model.includes("/")) continue;
-      if (await isModelDisabled(entry.model, { disabledByAlias })) continue;
-      const slash = entry.model.indexOf("/");
-      const alias = entry.model.slice(0, slash);
-      const modelId = entry.model.slice(slash + 1);
+      if (typeof entry?.model !== "string" || !entry.model) continue;
+      let alias = "";
+      let modelId = entry.model;
+      if (entry.model.includes("/")) {
+        const slash = entry.model.indexOf("/");
+        alias = entry.model.slice(0, slash);
+        modelId = entry.model.slice(slash + 1);
+      } else {
+        // Combo-backed variant: capabilities from the combo's first
+        // member (best-effort; a missing combo just lists without caps).
+        const comboRow = combosByName.get(entry.model);
+        const firstMember = comboRow?.models?.[0];
+        if (typeof firstMember === "string" && firstMember.includes("/")) {
+          const slash = firstMember.indexOf("/");
+          alias = firstMember.slice(0, slash);
+          modelId = firstMember.slice(slash + 1);
+        }
+      }
+      if (entry.model.includes("/") && await isModelDisabled(entry.model, { disabledByAlias })) continue;
       let capabilities;
       try {
         capabilities = getCapabilitiesForModel(alias, modelId) || undefined;
@@ -552,7 +666,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       const enabledModels = conn?.providerSpecificData?.enabledModels;
       return !(Array.isArray(enabledModels) && enabledModels.length > 0);
     });
-    if (liveEntries.length) {
+    if (!skipDynamicFetch && liveEntries.length) {
       const settled = await Promise.race([
         Promise.all(liveEntries.map(async ([providerId, conn]) => {
           try {
@@ -588,9 +702,7 @@ export async function buildModelsList(kindFilter, options = {}) {
         isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId);
 
       // Build kind lookup for static models so we can filter even when only IDs are exposed
-      const staticModelKindById = new Map(
-        providerModels.map((m) => [m.id, modelKind(m)])
-      );
+      const staticModelKindById = buildKindById(providerModels);
       let liveModelKindById = new Map();
       let liveCapabilitiesById = new Map();
 
@@ -606,11 +718,10 @@ export async function buildModelsList(kindFilter, options = {}) {
           )
         : providerModels.map((model) => model.id);
 
-      // An explicitly empty allowlist means "publish nothing" — do not spend a
-      // live fetch to repopulate a list the user deliberately emptied.
       const explicitlyEmptySelection = hasExplicitEnabledModels && rawModelIds.length === 0;
       if (isCompatibleProvider && rawModelIds.length === 0 && !skipDynamicFetch && !explicitlyEmptySelection) {
-        rawModelIds = await fetchCompatibleModelIds(conn);
+        const feed = liveFeedByProvider.get(providerId);
+        rawModelIds = feed?.ids?.length ? feed.ids : await fetchCompatibleModelIds(conn);
       }
 
       // Config-driven live catalog override (e.g. Kiro returns dynamic
@@ -620,11 +731,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       const live = explicitlyEmptySelection ? null : liveByProvider.get(providerId);
       if (live?.models?.length) {
         rawModelIds = live.models.map((m) => m.id);
-        liveModelKindById = new Map(
-          live.models
-            .filter((m) => m?.id)
-            .map((m) => [m.id, modelKind(m)])
-        );
+        liveModelKindById = buildKindById(live.models.filter((m) => m?.id));
         liveCapabilitiesById = new Map(
           live.models
             .filter((m) => m?.id && m.capabilities)
@@ -765,13 +872,32 @@ export async function buildModelsList(kindFilter, options = {}) {
             if (!Number.isFinite(contextWindow)) contextWindow = fallback.contextWindow;
             if (!Number.isFinite(maxOutput)) maxOutput = fallback.maxOutput;
           }
+          // Live feed wins over the static table when the gateway
+          // publishes the model: the gateway knows its own truncation
+          // point, the pattern table only guesses from the name. A
+          // missing feed or a model absent from it keeps today's values.
+          const liveLimits = liveFeedByProvider.has(providerId)
+            ? findLiveLimits(liveFeedByProvider.get(providerId).limits, modelId)
+            : null;
+          if (Number.isFinite(liveLimits?.contextWindow)) contextWindow = liveLimits.contextWindow;
+          if (Number.isFinite(liveLimits?.maxOutput)) maxOutput = liveLimits.maxOutput;
           if (Number.isFinite(contextWindow)) model.context_length = contextWindow;
           if (Number.isFinite(maxOutput)) model.max_completion_tokens = maxOutput;
-          // Selectable reasoning levels (the set the dashboard picker shows) so clients
-          // can build their effort selector from the gateway instead of keeping a
-          // per-model table. Omitted when the model has no reasoning.
-          const thinkingLevels = getThinkingLevels(providerId, modelId);
-          if (Array.isArray(thinkingLevels) && thinkingLevels.length > 0) model.thinking_levels = thinkingLevels;
+          // Keep the nested capabilities block consistent with the
+          // published snake_case limits, so agent clients reading either
+          // shape get the same window.
+          if (caps && liveLimits && (Number.isFinite(liveLimits.contextWindow) || Number.isFinite(liveLimits.maxOutput))) {
+            model.capabilities = {
+              ...caps,
+              ...(Number.isFinite(contextWindow) ? { contextWindow } : {}),
+              ...(Number.isFinite(maxOutput) ? { maxOutput } : {}),
+            };
+          }
+          // Thinking/effort levels the model accepts (upstream 0.5.119 +
+          // XRouter publish the same field). Null for models without
+          // reasoning, so non-reasoning models stay unchanged.
+          const levels = getThinkingLevels(providerId, modelId);
+          if (levels?.length) model.thinking_levels = levels;
         }
         models.push(model);
       }
@@ -826,6 +952,10 @@ export async function OPTIONS() {
  */
 export async function GET(request) {
   try {
+    // Spam/abuse IP blocklist: 403 before any catalog or live-model work.
+    // The dashboard login is a different route and is never gated by it.
+    const blocked = await enforceBlockedIp(request);
+    if (blocked) return blocked;
     // Detect cross-instance recursive /models fetch (another 9router fetching our /models)
     const skipDynamicFetch = request?.headers?.get(INTERNAL_MODELS_FETCH_HEADER) === "1";
     const ctx = await getKeyAccessContext(request);
@@ -849,7 +979,7 @@ export async function GET(request) {
   } catch (error) {
     console.log("Error fetching models:", error);
     return Response.json(
-      { error: { message: error.message, type: "server_error" } },
+      { error: { message: "Failed to fetch models", type: "server_error" } },
       { status: 500 }
     );
   }

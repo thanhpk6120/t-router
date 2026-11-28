@@ -97,15 +97,10 @@ export function createSSEStream(options = {}) {
   let openAIResponsesDoneSent = false;
   let streamDoneSent = false;  // track duplicate [DONE] across transform + flush
   let openAIFinishReasonSeen = false;
-  // Passthrough has no translator state, so the Anthropic terminal pair has to be
-  // tracked here: an upstream that closes mid-turn never sends message_stop, and
-  // an Anthropic SDK client then waits for it until its own timeout.
   let claudeTerminalSeen = false;
   let claudeDeltaSeen = false;
-  // Anthropic passthrough: a tool_use block means the turn closes with stop_reason
-  // "tool_use", not "end_turn". Tracked from content_block_start, the only place
-  // that names the block type.
   let claudeToolUseSeen = false;
+  let passthroughAtBoundary = true;
   let finalized = false;
   let completionFlushTimer = null;
 
@@ -347,8 +342,19 @@ export function createSSEStream(options = {}) {
             }
           }
 
+          // [DONE] must be its own SSE event: strict OpenAI clients abort when
+          // the sentinel rides on the previous data line (no blank line in
+          // between). Upstreams sometimes glue it, so close the open event
+          // first. Mark it sent so flush() does not emit a duplicate.
+          const isDoneLine = trimmed.startsWith("data:") && trimmed.slice(5).trim() === "[DONE]";
+          if (isDoneLine) {
+            if (!passthroughAtBoundary) output = "\n" + output;
+            streamDoneSent = true;
+          }
+
           reqLogger?.appendConvertedChunk?.(output);
           controller.enqueue(sharedEncoder.encode(output));
+          passthroughAtBoundary = output === "\n" || isDoneLine;
           // Responses clients (codex CLI) close on response.completed instead of [DONE]
           if (responsesTerminal) finalizeStream();
           continue;
@@ -527,8 +533,16 @@ export function createSSEStream(options = {}) {
             if (buffer.startsWith("data:") && !buffer.startsWith("data: ")) {
               output = "data: " + buffer.slice(5);
             }
+            const bufferIsDone = output.trim().startsWith("data:") && output.trim().slice(5).trim() === "[DONE]";
+            // Terminate the leftover line, and close its event when it is a
+            // data line, so a following [DONE] starts its own event instead
+            // of gluing onto this line.
+            if (!output.endsWith("\n")) output += "\n";
+            if (output.trimStart().startsWith("data:")) output += "\n";
+            if (bufferIsDone) streamDoneSent = true;
             reqLogger?.appendConvertedChunk?.(output);
             controller.enqueue(sharedEncoder.encode(output));
+            passthroughAtBoundary = output.endsWith("\n\n");
           }
 
           // Ensure OpenAI clients always receive a chunk with finish_reason before [DONE]
@@ -579,7 +593,7 @@ export function createSSEStream(options = {}) {
             claudeTerminalSeen = true;
           }
           if (!streamDoneSent && !isGeminiFamily && !isClaudeClient) {
-            const doneOutput = "data: [DONE]\n\n";
+            const doneOutput = (passthroughAtBoundary ? "" : "\n") + "data: [DONE]\n\n";
             reqLogger?.appendConvertedChunk?.(doneOutput);
             controller.enqueue(sharedEncoder.encode(doneOutput));
             streamDoneSent = true;

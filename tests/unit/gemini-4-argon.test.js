@@ -4,11 +4,16 @@ import { getModelUpstreamId } from "../../open-sse/config/providerModels.js";
 import { AntigravityExecutor } from "../../open-sse/executors/antigravity.js";
 import { getCapabilitiesForModel } from "../../open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "../../open-sse/providers/thinkingLevels.js";
-import { applyThinking, stripThinkingSuffix } from "../../open-sse/translator/concerns/thinkingUnified.js";
+import { applyThinking } from "../../open-sse/translator/concerns/thinkingUnified.js";
 
-describe("Gemini 4 Argon capabilities", () => {
+describe("Gemini 4 Hydrogen (Sonar) capabilities", () => {
+  // Live-verified 2026-11-19: gemini-4-hydrogen-sonar is the only gemini-4
+  // model enabled with quota on the owner's Antigravity account (the tiered
+  // carbon/argon entries 404 upstream in every form and were removed from
+  // the registry). Capabilities come from the *gemini-4* pattern, so the
+  // sonar variant inherits the family's level-based reasoning.
   it.each(["gemini", "vertex", "antigravity"])("declares level-based always-on reasoning on %s", (provider) => {
-    const model = provider === "antigravity" ? "gemini-4-argon-high" : "gemini-4-argon";
+    const model = provider === "antigravity" ? "gemini-4-hydrogen-sonar" : "gemini-4-argon";
     const caps = getCapabilitiesForModel(provider, model);
     expect(caps.reasoning).toBe(true);
     expect(caps.thinkingFormat).toBe("gemini-level");
@@ -47,14 +52,56 @@ describe("Gemini 4 Argon thinking clamp", () => {
   });
 });
 
-describe("Gemini 4 Argon Antigravity tier", () => {
+describe("Gemini 4 Hydrogen (Sonar) Antigravity model", () => {
+  // The sonar variant is used bare — no tier suffix. A tiered suffix
+  // (gemini-4-hydrogen-sonar(high)) 404s upstream (live probe 2026-11-19),
+  // and the tiered carbon/argon entries were removed for the same reason.
+  it("resolves to the bare model id upstream (no tier suffix)", () => {
+    expect(getModelUpstreamId("ag", "gemini-4-hydrogen-sonar")).toBe("gemini-4-hydrogen-sonar");
+  });
+
+  it("passes the model through transformRequest unchanged", () => {
+    const body = {
+      model: "gemini-4-hydrogen-sonar",
+      request: {
+        contents: [{ role: "user", parts: [{ text: "hello" }] }],
+        generationConfig: {},
+      },
+    };
+    const finalBody = new AntigravityExecutor().transformRequest(
+      "gemini-4-hydrogen-sonar",
+      body,
+      true,
+      { projectId: "project", connectionId: "connection" }
+    );
+    expect(finalBody.model).toBe("gemini-4-hydrogen-sonar");
+  });
+});
+
+describe("Gemini 4 Antigravity catalog and thinking levels (#5785)", () => {
   it.each([
-    ["gemini-4-argon-high", "high"],
-    ["gemini-4-argon-medium", "medium"],
-    ["gemini-4-argon-low", "low"],
-  ])("maps %s to the wire model with a %s thinking level", (modelId, expectedLevel) => {
-    const upstreamModel = getModelUpstreamId("ag", modelId);
-    expect(upstreamModel).toBe(`${modelId}(${expectedLevel})`);
+    ["gemini-4-carbon", "gemini-4-carbon-high", "high", ["low", "medium", "high"]],
+    ["gemini-4-argon", "gemini-4-argon-high", "high", ["low", "medium", "high"]],
+    ["gemini-4-neon", "gemini-4-neon-high", "high", ["low", "medium", "high", "xhigh"]],
+    ["gemini-4-hydrogen", "gemini-4-hydrogen-high", "high", ["low", "medium", "high", "xhigh"]],
+  ])("maps base alias %s to %s(%s) with expected thinking levels", (baseId, expectedWire, expectedLevel, expectedLevels) => {
+    const upstreamModel = getModelUpstreamId("ag", baseId);
+    expect(upstreamModel).toBe(`${expectedWire}(${expectedLevel})`);
+    expect(stripThinkingSuffix(upstreamModel)).toBe(expectedWire);
+    expect(getThinkingLevels("antigravity", baseId)).toEqual(expectedLevels);
+    expect(getThinkingLevels("ag", baseId)).toEqual(expectedLevels);
+  });
+
+  it.each([
+    ["gemini-4-neon", "xhigh", "gemini-4-neon-xhigh", "xhigh"],
+    ["gemini-4-neon", "max", "gemini-4-neon-xhigh", "xhigh"],
+    ["gemini-4-hydrogen", "xhigh", "gemini-4-hydrogen-xhigh", "xhigh"],
+    ["gemini-4-hydrogen", "max", "gemini-4-hydrogen-xhigh", "xhigh"],
+    ["gemini-4-carbon", "xhigh", "gemini-4-carbon-high", "high"],
+    ["gemini-4-argon", "max", "gemini-4-argon-high", "high"],
+  ])("resolves %s with reasoning_effort=%s to %s(%s)", (baseId, effort, expectedWire, expectedLevel) => {
+    const upstreamModel = getModelUpstreamId("ag", baseId, { reasoning_effort: effort });
+    expect(upstreamModel).toBe(`${expectedWire}(${expectedLevel})`);
 
     const body = {
       model: stripThinkingSuffix(upstreamModel),
@@ -66,13 +113,30 @@ describe("Gemini 4 Argon Antigravity tier", () => {
 
     applyThinking("antigravity", upstreamModel, body, "antigravity");
     const finalBody = new AntigravityExecutor().transformRequest(
-      modelId,
+      expectedWire,
       body,
       true,
       { projectId: "project", connectionId: "connection" }
     );
 
-    expect(finalBody.model).toBe(modelId);
-    expect(finalBody.request.generationConfig.thinkingConfig).toEqual({ thinkingLevel: expectedLevel, includeThoughts: true });
+    expect(finalBody.model).toBe(expectedWire);
+    expect(finalBody.request.generationConfig.thinkingConfig).toEqual({
+      thinkingLevel: expectedLevel,
+      includeThoughts: true,
+    });
+  });
+
+  it("clamps reasoning_effort none to low for Gemini 4 Neon and Hydrogen", () => {
+    for (const model of ["gemini-4-neon", "gemini-4-hydrogen"]) {
+      const body = {
+        reasoning_effort: "none",
+        request: { contents: [], generationConfig: {} },
+      };
+      applyThinking("antigravity", model, body, "antigravity");
+      expect(body.request.generationConfig.thinkingConfig).toEqual({
+        thinkingLevel: "low",
+        includeThoughts: true,
+      });
+    }
   });
 });

@@ -381,6 +381,23 @@ export async function resolveConnectionProxyConfig(
   }
 }
 
+export async function resolveProviderLevelProxyPoolId(providerOverride, providerId) {
+  if (!providerOverride) return null;
+  const picked = providerOverride.proxyPoolId || null;
+  if (picked) return picked;
+  const strategy = providerOverride.rotateStrategy || "none";
+  if (strategy === "none") return null;
+  const allPools = await getProxyPools({ isActive: true });
+  const poolIds = resolveRotationPoolIds(allPools, providerOverride.proxyPoolIds, providerOverride.proxySource);
+  return pickProxyPoolId(poolIds, strategy, providerId, allPools);
+}
+
+export async function resolveEffectiveProxyPoolId(providerOverride, providerId, connectionPoolId) {
+  if (connectionPoolId === "__none__") return "__none__";
+  const providerPoolId = await resolveProviderLevelProxyPoolId(providerOverride, providerId);
+  return providerPoolId || connectionPoolId || null;
+}
+
 /**
  * Auto proxy for connection TESTS (T Router): when a connection has
  * no proxy of its own, a test may borrow one from the active standard

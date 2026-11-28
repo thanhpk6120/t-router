@@ -117,7 +117,8 @@ export default function CustomConfigCard({ providerId }) {
   }, [rows, builtin, providerId, notify, ladderText]);
 
   const resetToBuiltin = () => {
-    setRows(Object.entries(builtin).map(([name, value]) => ({ name, value })));
+    const base = Object.entries(builtin).map(([name, value]) => ({ name, value }));
+    setRows(base.length ? base : [{ name: "", value: "" }]);
   };
 
   // Always render: any provider can take a TTFT ladder even when it has no

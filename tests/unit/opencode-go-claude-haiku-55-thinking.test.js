@@ -1,14 +1,11 @@
-// OpenCode Go's claude-haiku-5-5 rejects the budget-shaped thinking that older
-// *claude*haiku* capability patterns emit:
+// OpenCode Go's claude-haiku-5-5 rejects the budget-shaped thinking the global
+// *claude*haiku* capability pattern used to emit:
 //   400 "thinking.type.enabled" is not supported for this model.
 //       Use "thinking.type.adaptive" and "output_config.effort" to control thinking
-// Two layers cover it, both landing on claude-adaptive:
-//   - the exact global entry (capabilities.js MODEL_CAPABILITIES["claude-haiku-5-5"]),
-//     added in f3bb7d1 because Anthropic's own API rejects the budget shape for 5.5 too;
-//   - the opencode-go claude transport declares thinkingFormat: "claude-adaptive",
-//     which wins over the model entry for every model on that wire (resolveFormat).
-// These tests drive the real applyThinking() so a regression in either layer shows
-// up as the old shape again.
+// Upstream 0.5.119 made haiku-5-5 adaptive-only GLOBALLY (explicit caps row), so
+// every provider now resolves claude-adaptive for this id — the old
+// provider-scoped override is subsumed by the global row. These tests drive the
+// real applyThinking() so a regression in the capability entry shows up as the old shape.
 import { describe, expect, it } from "vitest";
 import { applyThinking } from "../../open-sse/translator/concerns/thinkingUnified.js";
 import { getCapabilitiesForModel } from "../../open-sse/providers/capabilities.js";
@@ -22,11 +19,10 @@ const claudeWireBody = (model = "claude-haiku-5-5") => ({
 });
 
 describe("opencode-go claude-haiku-5-5 thinking shape", () => {
-  it("resolves claude-adaptive for this id with or without a provider", () => {
-    // Exact global entry: Anthropic's API rejects the budget shape for 5.5 itself,
-    // so the id is adaptive everywhere, not only behind opencode-go.
-    expect(getCapabilitiesForModel(undefined, "claude-haiku-5-5").thinkingFormat).toBe("claude-adaptive");
+  it("capability row selects adaptive for this model on every provider", () => {
     expect(getCapabilitiesForModel("opencode-go", "claude-haiku-5-5").thinkingFormat).toBe("claude-adaptive");
+    expect(getCapabilitiesForModel(undefined, "claude-haiku-5-5").thinkingFormat).toBe("claude-adaptive");
+    expect(getCapabilitiesForModel("claude", "claude-haiku-5-5").thinkingFormat).toBe("claude-adaptive");
   });
 
   it("emits thinking.type=adaptive + output_config.effort (never type=enabled)", () => {
@@ -37,15 +33,15 @@ describe("opencode-go claude-haiku-5-5 thinking shape", () => {
     expect(body.output_config?.effort).toBeTruthy();
   });
 
-  it("the transport override stays scoped: another provider keeps the budget shape", () => {
-    // Regression guard: PROVIDERS["opencode-go"].transports[].thinkingFormat must not
-    // leak past opencode-go. claude-haiku-4-5 is still budget-shaped globally, so a
-    // plain Anthropic request keeps type=enabled while opencode-go's claude wire flips
-    // it to adaptive.
-    const direct = applyThinking("claude", "claude-haiku-4-5", claudeWireBody("claude-haiku-4-5"), "claude");
-    expect(direct.thinking?.type).toBe("enabled");
-    expect(direct.thinking?.budget_tokens).toBeGreaterThan(0);
-    expect(direct.output_config).toBeUndefined();
+  it("other haiku ids keep the budget shape for the same wire", () => {
+    // Regression guard: the adaptive row covers haiku-5-5 exactly — older
+    // haiku ids still resolve through the global *claude*haiku* budget pattern.
+    const body = applyThinking("claude", "claude-haiku-4-5-20251001", {
+      model: "claude-haiku-4-5-20251001",
+      max_tokens: 4096,
+      thinking: { type: "enabled", budget_tokens: 8000 },
+      messages: [{ role: "user", content: "hi" }],
+    }, "claude");
 
     const viaGo = applyThinking("claude", "claude-haiku-4-5", claudeWireBody("claude-haiku-4-5"), "opencode-go");
     expect(viaGo.thinking?.type).toBe("adaptive");
