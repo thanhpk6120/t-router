@@ -429,6 +429,10 @@ The ladder used to bound "time until response headers arrive". A streaming upstr
 
 ---
 
+## v0.5.128-pro.32-t.2 (2026-12-05)
+
+- Automated sync and release via Telegram Bot.
+
 ## v0.5.119-pro.26-t.3 (2026-11-14)
 
 - **TTFT timeout ladder** (`open-sse/services/timeoutLadder.js`, `open-sse/executors/base.js`): timeout is now governed by a per-attempt ladder instead of a single flat deadline. The array length defines the attempt count, each rung is clamped to 60s, a maximum of 6 rungs is accepted, and `[]` disables the ladder entirely so the legacy single-timeout path stays intact. Only time-to-first-token is measured — once the first byte of the response body arrives the rung deadline is released and stream duration is unconstrained, so long generations are never cut short. A rung timeout retries the same account with `forceFreshSocket` rather than falling through to the next account, keeping affinity for providers whose first attempt is slow but still valid. Runtime config surface added in `open-sse/config/runtimeConfig.js`, with a 400 response from `src/app/api/providers/[id]/overrides/route.js` when the submitted ladder exceeds 6 entries, and `CustomConfigCard.js` updated to edit the ladder per provider.
