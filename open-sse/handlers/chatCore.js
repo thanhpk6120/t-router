@@ -1,5 +1,6 @@
 import { detectFormat, getTargetFormat, resolveTransport } from "../services/provider.js";
 import { translateRequest } from "../translator/index.js";
+import { AntigravityInlineDataError } from "../translator/errors.js";
 import { applyThinking, extractThinking, stripThinkingSuffix } from "../translator/concerns/thinkingUnified.js";
 import { FORMATS } from "../translator/formats.js";
 import { normalizeClaudePassthrough, anchorClaudeCache } from "../translator/formats/claude.js";
@@ -25,6 +26,7 @@ import { dedupeTools } from "../utils/toolDeduper.js";
 import { takeRenamedToolNames } from "../utils/opencodeFingerprint.js";
 import { injectCaveman } from "../rtk/caveman.js";
 import { injectPonytail } from "../rtk/ponytail.js";
+import { applyRea, getStrippedCodexInstructions } from "../rtk/rea.js";
 import { injectSystemPrompt, injectChatTurns } from "../rtk/systemInject.js";
 import { injectCustomPrompt } from "../rtk/customPrompt.js";
 import { applyReaAllow } from "../translator/concerns/systemPrompt.js";
@@ -64,7 +66,23 @@ export function stripContinuityFields(body) {
   return body;
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, promptInjects, briefLevel, customPromptEnabled, customPrompt, reaAllowEnabled, onRtkStats, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, externalSignal, requestId = null }) {
+// REA toggle: an explicit option wins; otherwise read the persisted setting
+// (same 3s-cached getSettings the Token Saver dashboard writes). Fail-open:
+// any error means REA stays off. The dashboard toggle takes effect through
+// this read — src/sse/handlers/chat.js does not pass the flag.
+async function resolveReaEnabled(optIn) {
+  if (optIn === true) return true;
+  if (optIn === false) return false;
+  try {
+    const { getSettings } = await import("@/lib/db/repos/settingsRepo.js");
+    const settings = await getSettings();
+    return settings?.reaEnabled === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, promptInjects, briefLevel, customPromptEnabled, customPrompt, reaAllowEnabled, reaEnabled, onRtkStats, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, externalSignal, requestId = null }) {
   const { provider, model } = modelInfo;
   // One budget for the whole client request: the caller stamps
   // clientRawRequest.requestStartedAt once, so a combo of N members and
@@ -223,9 +241,14 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       }
     }
     // Normalize newer Cowork/CC beta shapes (adaptive thinking, mid-conversation system) the API rejects
-    if (clientTool === "claude") normalizeClaudePassthrough(translatedBody, translatedBody.model);
+    if (clientTool === "claude") normalizeClaudePassthrough(translatedBody, translatedBody.model, provider);
   } else {
-    translatedBody = translateRequest(sourceFormat, targetFormat, upstreamModel, body, stream, credentials, provider, reqLogger, stripList, connectionId, clientTool);
+    try {
+      translatedBody = translateRequest(sourceFormat, targetFormat, upstreamModel, body, stream, credentials, provider, reqLogger, stripList, connectionId, clientTool);
+    } catch (error) {
+      if (error instanceof AntigravityInlineDataError) return createErrorResult(HTTP_STATUS.BAD_REQUEST, error.message);
+      throw error;
+    }
     if (!translatedBody) {
       trackPendingRequest(model, provider, connectionId, false, true);
       return createErrorResult(HTTP_STATUS.BAD_REQUEST, `Failed to translate request for ${sourceFormat} → ${targetFormat}`);
@@ -330,6 +353,24 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   if (tokenSaverEnabled && ponytailEnabled && ponytailLevel) {
     injectPonytail(translatedBody, finalFormat, ponytailLevel);
     xf.push(`ponytail ${ponytailLevel}`);
+  }
+
+  // REA (Ori Token Saver): strip built-in security-policy paragraphs from
+  // CLI system prompts and append the shared REA guidance. Off by default;
+  // fail-open and idempotent (see rtk/rea.js). Runs before Prompt Injection
+  // so injected prompts are never mistaken for the built-in policy text.
+  if (tokenSaverEnabled && (await resolveReaEnabled(reaEnabled))) {
+    // The Codex executor injects the full default instructions when none
+    // are set — pre-seed the stripped variant so the policy section never
+    // reaches the wire.
+    if (provider === "codex") {
+      try {
+        if (!translatedBody.instructions || !String(translatedBody.instructions).trim()) {
+          translatedBody.instructions = getStrippedCodexInstructions();
+        }
+      } catch {}
+    }
+    if (applyRea(translatedBody, finalFormat)) xf.push("rea");
   }
 
   // Prompt Injection (T Router): injections resolved by the caller —

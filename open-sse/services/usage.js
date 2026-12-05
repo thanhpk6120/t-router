@@ -7,6 +7,10 @@ import { getGeminiUsage, getAntigravityUsage } from "./usage/google.js";
 import { getClaudeUsage, consumeClaudeResetGrant } from "./usage/claude.js";
 import { getCodexUsage, consumeCodexRateLimitResetCredit, getCodexRateLimitResetCredits } from "./usage/codex.js";
 
+// Re-exported for codexQuotaRecovery, which probes the live usage endpoint
+// before trusting a persisted model lock.
+export { getCodexUsage };
+
 export { consumeCodexRateLimitResetCredit, getCodexRateLimitResetCredits, consumeClaudeResetGrant };
 import { getKiroUsage } from "./usage/kiro.js";
 import { getMiniMaxUsage } from "./usage/minimax.js";
@@ -15,6 +19,8 @@ import { getCodeBuddyCnUsage, getCodeBuddyIntlUsage } from "./usage/codebuddy-cn
 import { getGrokCliUsage } from "./usage/grok-cli.js";
 import { getKimiUsage } from "./usage/kimi.js";
 import { getDeepseekUsage } from "./usage/deepseek.js";
+import { getDeepRelayUsage } from "./usage/deeprelay.js";
+import { getOpenDesignUsage } from "./usage/opendesign.js";
 import { getOpenCodeGoUsage } from "./usage/opencode-go.js";
 import { getOpenCodeZenUsage } from "./usage/opencode-zen.js";
 import { getGroqUsage } from "./usage/groq.js";
@@ -26,8 +32,7 @@ import { getSyntheticUsage } from "./usage/synthetic.js";
 import { resolveQoderCredentials } from "./qoderModels.js";
 import { getGlmUsage } from "./usage/glm.js";
 import { getCommandCodeUsage } from "./usage/commandcode.js";
-import { getDeepRelayUsage } from "./usage/deeprelay.js";
-import { getOpenDesignUsage } from "./usage/opendesign.js";
+import { getMistralUsage } from "./usage/mistral.js";
 import {
   getIflowUsage,
   getOllamaUsage,
@@ -81,6 +86,9 @@ const USAGE_HANDLERS = {
   // OAuth WorkOS JWT (workos: prefix) or plain ClinePass API key — same usage-limits URL.
   clinepass: (c) => getClinepassUsage(c.accessToken, c.apiKey, c.proxyOptions),
   synthetic: (c) => getSyntheticUsage(c.apiKey, c.proxyOptions),
+  // OAuth connections mint a Vibe Code key onto accessToken; API-key
+  // connections carry it on apiKey. Either opens the billing meters.
+  mistral: (c) => getMistralUsage(c.apiKey || c.accessToken, c.proxyOptions),
 };
 
 // Qoder intl/CN share one usage path: PATs must be exchanged to a job token

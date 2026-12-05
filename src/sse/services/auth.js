@@ -8,6 +8,8 @@ import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import { providerBreakerGate, recordProviderFailure } from "./providerBreaker.js";
 import { pickLeastBusy, noteLeastBusyPick, noteLeastBusyRelease, leastBusyLoad } from "../../../open-sse/services/leastBusy.js";
+import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
+import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
 import * as log from "../utils/logger.js";
 import { registerFailure } from "./autoRecovery.js";
 
@@ -148,6 +150,19 @@ function githubMonthlyResetMs(status, errorText, provider) {
  *   path below, which already re-derives from one snapshot.
  */
 export async function getProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
+  const credentials = await selectProviderCredentials(provider, excludeConnectionIds, model, options);
+  const providerId = resolveProviderId(provider);
+  if (!credentials?.allRateLimited || providerId !== "codex") return credentials;
+
+  // A Codex usage limit can be reset outside 9router (for example a reset
+  // credit consumed in the Codex app). The model lock only stores the old
+  // resets_at, so ask the live usage endpoint before reporting the account as
+  // still limited, then select again with the recovered connections.
+  if (!await recoverCodexRateLimitLocks(providerId, model)) return credentials;
+  return selectProviderCredentials(provider, excludeConnectionIds, model, options);
+}
+
+async function selectProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
   // Normalize to Set for consistent handling
   const excludeSet = excludeConnectionIds instanceof Set
     ? excludeConnectionIds
@@ -280,6 +295,9 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     // Antigravity quota cache is lazy: only populated after that account returns 409/429.
     const isAntigravity = providerId === "antigravity";
     const antigravityQuotaCache = isAntigravity && model ? getAntigravityQuotaCache() : null;
+    const isAzureDeployment = providerId === "azure" && model;
+    const azurePoolOwnsModel = isAzureDeployment && connections.some((conn) =>
+      getAzureDeploymentPool(conn.providerSpecificData).includes(model));
 
     // Filter out model-locked, excluded, and Antigravity quota-exhausted connections.
     // Named so the small-fleet rescue below can re-derive availability
@@ -314,6 +332,11 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
           log.debug("AUTH", `${c.id?.slice(0, 8)} | kiro profileArn unresolved — skip (set the real ARN from the Kiro IDE/AWS console)`);
           return false;
         }
+      }
+      if (isAzureDeployment) {
+        const data = c.providerSpecificData;
+        if (data?.deploymentMode === "pool" && !getAzureDeploymentPool(data).includes(model)) return false;
+        if (data?.deploymentMode !== "pool" && azurePoolOwnsModel && data?.deployment !== model) return false;
       }
       const enabled = c.providerSpecificData?.enabledModels;
       if (providerId === "codex" && Array.isArray(enabled) && enabled.length && requestedModel && !enabled.includes(requestedModel)) return false;
@@ -606,6 +629,9 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         proxyRotateStatuses: providerOverride.proxyRotateStatuses || null,
       },
       connectionId: connection.id,
+      // Eligible accounts left for this request. Executors use it to tell whether an
+      // in-stream overload can still fail over to another account.
+      availableAccountCount: availableConnections.length,
       // Include current status for optimization check
       testStatus: connection.testStatus,
       lastError: connection.lastError,
@@ -672,9 +698,11 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
     shouldFallback = true;
     // C-5 (decision): an executor reset never SHORTENS the blind backoff —
     // the cooldown is max(reset, backoff), and the backoff level keeps
-    // escalating instead of resetting to 0. Antigravity quota resets keep
-    // their exact, uncapped value as the reset side of the max.
-    const resetCooldownMs = resolveProviderId(provider) === "antigravity"
+    // escalating instead of resetting to 0. Antigravity quota resets and
+    // Anthropic's unified 5h/7d windows provide an exact reset; do not
+    // truncate those to the generic 30-minute cap.
+    const providerId = resolveProviderId(provider);
+    const resetCooldownMs = providerId === "antigravity" || providerId === "claude"
       ? resetsAtMs - Date.now()
       : Math.min(resetsAtMs - Date.now(), MAX_RATE_LIMIT_COOLDOWN_MS);
     const backoff = checkFallbackError(status, errorText, backoffLevel, resolveProviderId(provider));

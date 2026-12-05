@@ -86,6 +86,9 @@ const DEFAULT_SETTINGS = {
   customPrompt: "",
   // REA allow: replace built-in security-policy paragraphs with REA guidance.
   reaAllowEnabled: false,
+  // REA (Ori Token Saver): strip built-in security-policy paragraphs from
+  // CLI system prompts + append shared REA guidance. Off by default.
+  reaEnabled: false,
   pxpipeEnabled: false,
   pxpipeAutoInstall: true,
   pxpipeMinChars: 25000,

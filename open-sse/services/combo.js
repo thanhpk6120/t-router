@@ -3,6 +3,7 @@
  */
 
 import { checkFallbackError, formatRetryAfter } from "./accountFallback.js";
+import { classifyClaudeError } from "../utils/claudeCloaking.js";
 import { unavailableResponse } from "../utils/error.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { parseModel } from "./model.js";
@@ -770,7 +771,15 @@ export async function handleComboChat({
 
       // Check if error is request-scoped (e.g. 400 validation, unsupported parameter)
       const { provider } = parseModel(modelStr);
-      const { requestScoped } = checkFallbackError(result.status, errorText, 0, provider);
+      // Claude errors get their own classifier (cloaking-aware); only the
+      // request-scoped bit matters here — combos always advance to the next
+      // member on failure, so shouldFallback/cooldownMs carry no weight.
+      const claudeError = provider === "claude"
+        ? classifyClaudeError(result.status, errorText, result.headers)
+        : null;
+      const { requestScoped } = claudeError
+        ? { requestScoped: claudeError.requestScoped === true }
+        : checkFallbackError(result.status, errorText, 0, provider);
 
       // A request-scoped 4xx says this member cannot serve THIS request —
       // track it so if ALL members fail, the first request-scoped failure

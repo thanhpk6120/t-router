@@ -1,18 +1,25 @@
-﻿/**
+/**
  * Kiro CreateResponse Protocol Adapter (/v1/responses)
  * Converts Kiro conversation state payloads into CreateResponse request bodies,
  * formats authentication headers, and translates CreateResponse SSE streams
  * into standard OpenAI-compatible Server-Sent Events.
+ *
+ * Ported from upstream ori (feat: add CreateResponse (/v1/responses) fallback
+ * on 429 USER_REQUEST_RATE_EXCEEDED, #5631). One deliberate deviation: ori
+ * hardcodes the ACP User-Agent to its pinned IDE 1.4.154; Pro derives it from
+ * the shared KIRO_IDE_VERSION (1.4.178) so every Kiro call identifies with the
+ * same current IDE version.
  */
 
 import { AWS_REGION_PATTERN } from "../config/awsConstants.js";
 import { KIRO_RUNTIME_REGIONS } from "../config/kiroConstants.js";
+import { KIRO_IDE_VERSION } from "../config/kiroClient.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 export const KIRO_RESPONSES_DEFAULT_HOST = "https://runtime.us-east-1.kiro.dev/v1/responses";
-export const KIRO_IDE_ACP_USER_AGENT = "KiroIDE-1.4.154-KiroIDE/acp-client";
+export const KIRO_IDE_ACP_USER_AGENT = `KiroIDE-${KIRO_IDE_VERSION}-KiroIDE/acp-client`;
 
 /**
  * Build CreateResponse API URL for the configured AWS region.

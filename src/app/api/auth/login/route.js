@@ -3,6 +3,7 @@ import { isLocalRequest } from "@/dashboardGuard";
 import { cookies } from "next/headers";
 import {
   ensurePasswordReady,
+  isDefaultPasswordPending,
   setDashboardAuthCookie,
   verifyStoredPassword,
 } from "@/lib/auth/dashboardSession";
@@ -74,6 +75,22 @@ export async function POST(request) {
     }
 
     if (isValid) {
+      // A2: the reset default is a known password, so it is local-only by
+      // design — a remote login with it is refused (403, no session, and
+      // the attempt counts toward lockout), exactly like the historic
+      // default-password refusal. The owner must log in from the host and
+      // set a real password first. A user-chosen password (flag clear) is
+      // unaffected and still works remotely.
+      const mustChange = isDefaultPasswordPending(settings);
+      if (mustChange && !isLocalRequest(request)) {
+        const { remainingBeforeLock } = recordFail(ip);
+        audit("login-failed", "Default password rejected for remote login");
+        return NextResponse.json(
+          { error: `The default password cannot be used to log in remotely. Log in from the host and set a new password first. ${remainingBeforeLock} attempt(s) left before lockout.`, remainingBeforeLock, resetHint: RESET_HINT },
+          { status: 403, headers: NO_STORE_HEADERS }
+        );
+      }
+
       // TOTP second factor (password login only): no session cookie is
       // issued until the code passes. A backup code (XXXX-XXXX) works in
       // place of a TOTP code and is consumed on use.
@@ -127,7 +144,7 @@ export async function POST(request) {
       await setDashboardAuthCookie(cookieStore, request);
       audit("login", await isTotpEnabled() ? "Password + TOTP verified" : "Password verified");
 
-      return NextResponse.json({ success: true, mustChangePassword: false }, { headers: NO_STORE_HEADERS });
+      return NextResponse.json({ success: true, mustChangePassword: mustChange }, { headers: NO_STORE_HEADERS });
     }
 
     const { remainingBeforeLock } = recordFail(ip);

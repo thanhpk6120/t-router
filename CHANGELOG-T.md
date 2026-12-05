@@ -5,6 +5,10 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.5.128-pro.32-t.1 (2026-12-05)
+
+- Automated sync with upstream 9router (0.5.128) & 9router-pro (0.5.109-pro.32).
+
 ## 0.5.123-pro.31-t.4 (2026-11-29)
 
 - Fixed `/dashboard/endpoint` API key display and copy regression (`apiKeysRepo.js` one-way hashing + `toMaskedApiKeyRecord` stripping `.key`): added `toDashboardApiKeyRecord` for authenticated `/api/keys` dashboard reads (including `/api/keys/[id]/reset`), stored new/updated keys retrievably while preserving backward-compatible verification for legacy `sha256:...` rows, and filtered legacy `key: null` records safely across CLI tools, Media Providers, Prompt Injection Tester, and CLI `connect`/menu flows.

@@ -1,5 +1,5 @@
-import { getProviderConnectionById, updateProviderConnection, getSettings, getProxyPools } from "@/lib/localDb";
-import { resolveConnectionProxyConfig, resolveAutoTestProxy, resolveRotationPoolIds, pickProxyPoolId } from "@/lib/network/connectionProxy";
+import { getProviderConnectionById, updateProviderConnection, getSettings } from "@/lib/localDb";
+import { resolveConnectionProxyConfig, resolveAutoTestProxy, resolveEffectiveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { testProxyUrl } from "@/lib/network/proxyTest";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider, AI_PROVIDERS } from "@/shared/constants/providers";
 import { getDefaultModel } from "open-sse/config/providerModels.js";
@@ -989,7 +989,23 @@ export async function testSingleConnection(id) {
   const connection = await getProviderConnectionById(id);
   if (!connection) return { valid: false, error: "Connection not found", latencyMs: 0, testedAt: new Date().toISOString() };
 
-  let effectiveProxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+  // Provider-level proxy pool (settings providerStrategies) wins over the
+  // per-connection pool here too, exactly as at inference time — a
+  // tokenharbor test used to go direct (region 403, key marked error)
+  // while inference through the provider pool worked. An explicit
+  // per-connection "__none__" still stays DIRECT. Settings load is
+  // best-effort: without it, only the per-connection pool applies.
+  let settings = null;
+  try { settings = await getSettings(); } catch { /* settings unavailable — per-connection pool only */ }
+  const providerOverride = (settings?.providerStrategies || {})[connection.provider] || {};
+  // The new helper may be absent under a partial mock; merely accessing
+  // the binding throws there, so probe it inside try/catch. A real
+  // resolution error from the helper itself still propagates.
+  let resolveEffective = null;
+  try { resolveEffective = resolveEffectiveConnectionProxyConfig; } catch { /* helper unavailable — per-connection pool only */ }
+  let effectiveProxy = resolveEffective
+    ? await resolveEffective(connection.provider, connection.providerSpecificData || {}, providerOverride)
+    : await resolveConnectionProxyConfig(connection.providerSpecificData || {});
 
   // Auto proxy for tests (Pro setting): a connection with no proxy of its
   // own borrows one from the active pools, unless it explicitly opted
@@ -998,21 +1014,7 @@ export async function testSingleConnection(id) {
   const explicitlyNoProxy = (connection.providerSpecificData || {}).proxyPoolId === "__none__";
   if (!effectiveProxy.connectionProxyEnabled && !effectiveProxy.vercelRelayUrl && !explicitlyNoProxy) {
     try {
-      const settings = await getSettings();
-      const providerOverride = (settings?.providerStrategies || {})[connection.provider] || {};
-      const pStrategy = providerOverride.rotateStrategy || "none";
-      let pPoolId = providerOverride.proxyPoolId || null;
-      if (pStrategy !== "none") {
-        const allPools = await getProxyPools({ isActive: true });
-        const poolIds = resolveRotationPoolIds(allPools, providerOverride.proxyPoolIds, providerOverride.proxySource);
-        pPoolId = pickProxyPoolId(poolIds, pStrategy, connection.provider);
-      }
-      if (pPoolId) {
-        const resolved = await resolveConnectionProxyConfig({ proxyPoolId: pPoolId });
-        if (resolved && (resolved.connectionProxyEnabled || resolved.vercelRelayUrl)) {
-          effectiveProxy = resolved;
-        }
-      } else if (settings?.autoProxyForTests === true) {
+      if (settings?.autoProxyForTests === true) {
         const auto = await resolveAutoTestProxy();
         if (auto) effectiveProxy = auto;
       }

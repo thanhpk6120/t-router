@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getProviderConnectionById } from "@/models";
 import { getLoadedModels, setLoadedModels } from "@/lib/db/index.js";
 import { normalizeModelRows } from "@/shared/utils/modelRows.js";
+import { getSettings } from "@/lib/localDb";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 import { fetchCompatibleProviderModels } from "@/lib/compatibleModels";
 import { GEMINI_CONFIG, ANTIGRAVITY_CONFIG, ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
@@ -14,7 +15,7 @@ import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { resolveQoderModels } from "open-sse/services/qoderModels.js";
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
-import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { resolveConnectionProxyConfig, resolveEffectiveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveClineModels, resolveClinepassModels } from "open-sse/services/clinepassModels.js";
@@ -573,7 +574,22 @@ const PROVIDER_MODELS_CONFIG = {
   },
   "grok-cli": {
     customResolver: async (connection) => {
-      const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+      // Provider-level proxy pool wins over the per-connection pool here
+      // too, exactly as at inference time. Settings load is best-effort:
+      // without it, only the per-connection pool applies.
+      let providerOverride = {};
+      try {
+        const settings = await getSettings();
+        providerOverride = (settings?.providerStrategies || {})[connection.provider] || {};
+      } catch { /* settings unavailable — per-connection pool only */ }
+      // The new helper may be absent under a partial mock; merely
+      // accessing the binding throws there, so probe it inside try/catch.
+      // A real resolution error from the helper itself still propagates.
+      let resolveEffective = null;
+      try { resolveEffective = resolveEffectiveConnectionProxyConfig; } catch { /* helper unavailable — per-connection pool only */ }
+      const proxy = resolveEffective
+        ? await resolveEffective(connection.provider, connection.providerSpecificData || {}, providerOverride)
+        : await resolveConnectionProxyConfig(connection.providerSpecificData || {});
       const result = await resolveGrokCliModels({
         ...connection,
         connectionId: connection.id,
