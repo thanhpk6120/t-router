@@ -325,7 +325,7 @@ async function doPublish(targetVersion) {
     }
     try {
       await runExec(
-        `git add package.json cli/package.json CHANGELOG-T.md && (git commit -m "release: v${targetVersion}" || true) && git push origin main && (git tag -a "v${targetVersion}" -m "Release v${targetVersion}" && git push origin "v${targetVersion}" || true)`,
+        `git add package.json cli/package.json cli/app/package.json CHANGELOG-T.md && (git commit -m "release: v${targetVersion}" || true) && git push origin main && (git tag -a "v${targetVersion}" -m "Release v${targetVersion}" && git push origin "v${targetVersion}" || true)`,
         { cwd: DIR_TROUTER, timeout: 60000 }
       );
     } catch (gitErr) {
