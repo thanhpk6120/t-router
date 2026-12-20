@@ -56,6 +56,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  try { driver?.closeAdapter?.(); } catch {}
   try {
     if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
   } catch {}
@@ -159,28 +160,32 @@ describe("masking (src/shared/utils/maskApiKey.js)", () => {
   });
 });
 
-describe("create/update store retrievable plaintext, while legacy hashes still validate", () => {
-  it("DB row is retrievable plaintext; it validates and is not overwritten with a hash", async () => {
-    const created = await db.createApiKey("fresh-plain", "m-fresh");
+describe("create/update store hash + reveal envelope, while legacy hashes still validate", () => {
+  it("DB row stores the hash plus a decryptable envelope; it validates and stays copyable", async () => {
+    const created = await db.createApiKey("fresh-hashed", "m-fresh");
     expect(created.key).toMatch(/^sk-/);
     const row = await storedRow(created.id);
-    expect(row.key).toBe(created.key);
+    expect(row.key).not.toBe(created.key);
+    expect(row.key.startsWith("sha256:")).toBe(true);
+    expect(db.decryptStoredApiKey(row.keyEnc)).toBe(created.key);
     expect(await db.validateApiKey(created.key)).toBe(true);
     expect(await db.validateApiKey("invalid-key-zzzz")).toBe(false);
-    // Validation must not rewrite plaintext row to hash
-    expect((await storedRow(created.id)).key).toBe(created.key);
     const found = await db.getApiKeyByKey(created.key);
     expect(found?.id).toBe(created.id);
     expect(await db.getApiKeyByKey("invalid-key-zzzz")).toBeNull();
+    const listed = (await db.getApiKeys()).find((k) => k.id === created.id);
+    expect(listed?.hasReveal).toBe(true);
   });
 
-  it("a custom key is stored retrievably and validates", async () => {
+  it("a custom key is stored hashed with a decryptable envelope and validates", async () => {
     const created = await db.createApiKey("fresh-custom", "m-fresh", {
       customKey: "my-custom-router-key-987654",
     });
     expect(created.key).toBe("my-custom-router-key-987654");
     const row = await storedRow(created.id);
-    expect(row.key).toBe("my-custom-router-key-987654");
+    expect(row.key.startsWith("sha256:")).toBe(true);
+    expect(row.key).not.toContain("my-custom-router-key-987654");
+    expect(db.decryptStoredApiKey(row.keyEnc)).toBe("my-custom-router-key-987654");
     expect(await db.validateApiKey("my-custom-router-key-987654")).toBe(true);
   });
 
@@ -196,20 +201,23 @@ describe("create/update store retrievable plaintext, while legacy hashes still v
   });
 });
 
-describe("plaintext keys stay plaintext on validation (no lazy hash migration)", () => {
-  it("a plaintext key validates and stays retrievable for dashboard view/copy", async () => {
+describe("plaintext keys migrate to hash + envelope on validation (still copyable)", () => {
+  it("a plaintext key validates, is hashed, and gets an envelope for dashboard view/copy", async () => {
     await seedLegacy("legacy-onwer", LEGACY_CUSTOM, "ONWER");
     expect((await storedRow("legacy-onwer")).key).toBe(LEGACY_CUSTOM);
 
     expect(await db.validateApiKey(LEGACY_CUSTOM)).toBe(true);
     const after = await storedRow("legacy-onwer");
-    expect(after.key).toBe(LEGACY_CUSTOM);
+    expect(after.key.startsWith("sha256:")).toBe(true);
+    expect(after.key).not.toBe(LEGACY_CUSTOM);
+    expect(db.decryptStoredApiKey(after.keyEnc)).toBe(LEGACY_CUSTOM);
     expect(after.name).toBe("ONWER");
     expect(after.isActive).toBe(1);
 
     const found = await db.getApiKeyByKey(LEGACY_CUSTOM);
     expect(found?.id).toBe("legacy-onwer");
     expect(found?.name).toBe("ONWER");
+    expect(found?.hasReveal).toBe(true);
   });
 
   it("inactive and expired keys still fail validation", async () => {
@@ -220,16 +228,41 @@ describe("plaintext keys stay plaintext on validation (no lazy hash migration)",
   });
 });
 
-describe("update stores replacement value retrievably; the old value dies", () => {
-  it("updateApiKey with a new plaintext key stores it and invalidates the old value", async () => {
+describe("update stores replacement value hashed + enveloped; the old value dies", () => {
+  it("updateApiKey with a new plaintext key stores hash+envelope and invalidates the old value", async () => {
     const created = await db.createApiKey("rotating", "m-rot");
     expect(await db.validateApiKey(created.key)).toBe(true);
     const updated = await db.updateApiKey(created.id, { key: "replacement-custom-key-777" });
     expect(updated).not.toBeNull();
     const row = await storedRow(created.id);
-    expect(row.key).toBe("replacement-custom-key-777");
+    expect(row.key.startsWith("sha256:")).toBe(true);
+    expect(row.key).not.toBe("replacement-custom-key-777");
+    expect(db.decryptStoredApiKey(row.keyEnc)).toBe("replacement-custom-key-777");
     expect(await db.validateApiKey("replacement-custom-key-777")).toBe(true);
     expect(await db.validateApiKey(created.key)).toBe(false);
+  });
+});
+
+describe("legacy hash-only rows recover envelopes from usageHistory", () => {
+  it("recovers an exact hash match into an encrypted envelope and leaves unmatched rows uncopyable", async () => {
+    const raw = "recoverable-legacy-key-123456";
+    const unmatched = "unmatched-legacy-key-123456";
+    await seedLegacy("legacy-recover", apiKeyUtils.hashApiKey(raw), "RecoverMe");
+    await seedLegacy("legacy-unmatched", apiKeyUtils.hashApiKey(unmatched), "NoMatch");
+    const adapter = await driver.getAdapter();
+    adapter.run(
+      `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [new Date().toISOString(), "test", "model", null, raw, "/v1/chat", 1, 1, 0, "ok", 2]
+    );
+
+    const recovered = await db.getApiKeyById("legacy-recover");
+    expect(recovered?.hasReveal).toBe(true);
+    const row = await storedRow("legacy-recover");
+    expect(row.key.startsWith("sha256:")).toBe(true);
+    expect(db.decryptStoredApiKey(row.keyEnc)).toBe(raw);
+
+    const stillHashed = await db.getApiKeyById("legacy-unmatched");
+    expect(stillHashed?.hasReveal).toBe(false);
   });
 });
 

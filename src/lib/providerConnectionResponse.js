@@ -27,7 +27,7 @@ export function toProviderConnectionResponse(connection) {
   }
 
   if (safe.providerSpecificData && typeof safe.providerSpecificData === "object") {
-    const { sessionToken, copilotToken, mimoPassToken, storageState, clientSecret: psClientSecret, opendesignControlKey, ...restSpecific } = safe.providerSpecificData;
+    const { sessionToken, copilotToken, mimoPassToken, storageState, clientSecret: psClientSecret, opendesignControlKey, dpopJwk, ...restSpecific } = safe.providerSpecificData;
     safe.providerSpecificData = restSpecific;
   }
 

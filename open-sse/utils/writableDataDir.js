@@ -8,10 +8,18 @@ import path from "node:path";
 
 let cached = null;
 
+function expandDataDir(value) {
+  if (!value) return value;
+  if (value === "~" || value.startsWith("~/") || value.startsWith("~\\")) {
+    return path.join(os.homedir(), value.slice(1));
+  }
+  return value;
+}
+
 export function getWritableDataDir() {
   if (cached) return cached;
   const candidates = [
-    process.env.DATA_DIR,
+    expandDataDir(process.env.DATA_DIR),
     path.join(os.homedir(), ".trouter"),
     path.join(os.tmpdir(), "trouter"),
   ].filter(Boolean);

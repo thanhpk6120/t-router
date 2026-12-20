@@ -1,6 +1,6 @@
 "use client";
 
-import { applyQoderModelNames } from "@/shared/utils/providerCustomModels";
+import { applyQoderModelNames, modelMatchesKind } from "@/shared/utils/providerCustomModels";
 
 import { useState, useMemo, useEffect, useCallback } from "react";
 import PropTypes from "prop-types";
@@ -335,13 +335,16 @@ export default function ModelSelectModal({
     const ALLOW_PROVIDER_FALLBACK_KINDS = new Set(["tts", "image", "webFetch"]);
 
     // Filter a models[] array by kindFilter (keep only matching kind)
-    const filterByKind = (models) => {
+    const filterByKind = (models, providerInfo) => {
       // No kindFilter means the LLM selector. Keep custom models visible because
       // user-added models may have typed capabilities (for example imageToText)
       // while still being valid chat/combo targets.
       if (!kindFilter) return models.filter((m) => m.isPlaceholder || m.isCustom || !getModelKind(m) || getModelKind(m) === "llm");
       if (!TYPED_KINDS.has(kindFilter)) return models;
-      return models.filter((m) => m.isPlaceholder || getModelKind(m) === kindFilter);
+      // Custom rows must carry their stored type into the row (below) and
+      // single-kind providers infer it — otherwise user-added models are
+      // filtered out of typed pickers while registry models show.
+      return models.filter((m) => modelMatchesKind(m, kindFilter, providerInfo?.serviceKinds));
     };
 
     // Get all active provider IDs from connections (filtered by kindFilter if set)
@@ -437,7 +440,7 @@ export default function ModelSelectModal({
         // For typed kinds, only include hardcoded typed models (aliases are typically LLM-only and lack type info)
         let combined = aliasModels;
         if (kindFilter && TYPED_KINDS.has(kindFilter)) {
-          const registeredTyped = customRegisteredModels.filter((m) => getModelKind(m) === kindFilter);
+          const registeredTyped = customRegisteredModels.filter((m) => modelMatchesKind(m, kindFilter, providerInfo.serviceKinds));
           combined = [
             ...registeredTyped,
             ...getModelsByProviderId(providerId)
@@ -505,6 +508,7 @@ export default function ModelSelectModal({
             id: m.id,
             name: m.name || m.id,
             value: `${nodePrefix}/${m.id}`,
+            kind: getModelKind(m),
             isCustom: true,
           }));
         const allowEntry = allowByProvider.get(providerId);
@@ -573,14 +577,15 @@ export default function ModelSelectModal({
           )
           .map(([aliasName, fullModel]) => {
             const modelId = fullModel.replace(`${alias}/`, "");
-            return { id: modelId, name: aliasName, value: fullModel, isCustom: true };
+            const registered = customModels.find((m) => m.providerAlias === alias && m.id === modelId);
+            return { id: modelId, name: aliasName, value: fullModel, kind: getModelKind(registered), isCustom: true };
           });
 
         // Custom models registered via /api/models/custom (provider "Add Model" button)
         const customAliasIds = new Set(customAliasModels.map((m) => m.id));
         const customRegisteredModels = customModels
           .filter((m) => m.providerAlias === alias && !hardcodedIds.has(m.id) && !customAliasIds.has(m.id))
-          .map((m) => ({ id: m.id, name: m.name || m.id, value: `${alias}/${m.id}`, isCustom: true }));
+          .map((m) => ({ id: m.id, name: m.name || m.id, value: `${alias}/${m.id}`, kind: getModelKind(m), isCustom: true }));
 
         const merged = [
           ...applyQoderModelNames(hardcodedModels, customModels, alias).map((m) => ({ id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m) })),
@@ -593,7 +598,7 @@ export default function ModelSelectModal({
           if (seen.has(m.value)) return false;
           seen.add(m.value);
           return true;
-        }));
+        }), providerInfo);
 
         // Provider-as-model fallback: providers that support the kind but have no hardcoded models
         // can still be picked (value = providerAlias). Skips embedding (always needs model).

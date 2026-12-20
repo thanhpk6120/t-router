@@ -7,7 +7,8 @@ import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/sha
 import { fetchCompatibleProviderModels } from "@/lib/compatibleModels";
 import { GEMINI_CONFIG, ANTIGRAVITY_CONFIG, ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
 import { refreshGoogleToken, refreshCodexToken, updateProviderCredentials } from "@/sse/services/tokenRefresh";
-import { resolveOllamaLocalHost, PROVIDER_MEDIA } from "open-sse/config/providers.js";
+import { resolveOllamaLocalHost } from "open-sse/config/providers.js";
+import { PROVIDER_MEDIA } from "open-sse/providers/index.js";
 import { getModelsByProviderId } from "open-sse/config/providerModels.js";
 import { ANTIGRAVITY_IDE_BASE_URL, ANTIGRAVITY_IDE_USER_AGENT, ANTIGRAVITY_IDE_VERSION } from "open-sse/providers/shared.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
@@ -743,7 +744,13 @@ export async function GET(request, { params }) {
     }
 
     if (isOpenAICompatibleProvider(connection.provider) || isAnthropicCompatibleProvider(connection.provider)) {
-      const result = await fetchCompatibleProviderModels(connection);
+      let result;
+      try {
+        result = await fetchCompatibleProviderModels(connection);
+      } catch (error) {
+        console.log(`Error fetching models from ${connection.provider}:`, error);
+        result = { ok: false, status: 502, error: `Failed to fetch models: ${error?.message || "network error"}`, errorText: "" };
+      }
       if (!result.ok) {
         if (result.errorText) console.log(`Error fetching models from ${connection.provider}:`, result.errorText);
         return failed(result.error, result.status);

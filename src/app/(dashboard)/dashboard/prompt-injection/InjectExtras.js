@@ -162,7 +162,7 @@ export function InjectionTester() {
         const r = await fetch("/api/models", { cache: "no-store" });
         const d = await r.json();
         const list = Array.isArray(d?.models) ? d.models : [];
-        if (alive) setModels(list.map((m) => m.routedModel || m.fullModel).filter(Boolean));
+        if (alive) setModels([...new Set(list.map((m) => m.routedModel || m.fullModel).filter(Boolean))]);
       } catch { if (alive) setModels([]); }
     })();
     return () => { alive = false; };

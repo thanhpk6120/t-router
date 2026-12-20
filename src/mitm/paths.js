@@ -12,8 +12,11 @@ function defaultDir() {
 }
 
 function getDataDir() {
-  const configured = process.env.DATA_DIR;
+  let configured = process.env.DATA_DIR;
   if (!configured) return defaultDir();
+  if (configured === "~" || configured.startsWith("~/") || configured.startsWith("~\\")) {
+    configured = path.join(os.homedir(), configured.slice(1));
+  }
   try {
     fs.mkdirSync(configured, { recursive: true });
     return configured;

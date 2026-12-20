@@ -21,7 +21,8 @@
 # Run: python3 scripts/subset-material-symbols.py
 # Output: src/app/fonts/material-symbols-outlined-subset.woff2
 # (imported by src/app/layout.js; the full package stays in package.json
-# as the subset source — do not remove it.)
+# devDependencies as the subset source — do not remove it: the font-subset
+# test and collect_used_glyphs() read the original font from node_modules.)
 import re
 import subprocess
 import sys
@@ -46,6 +47,15 @@ SQ_RE = re.compile(r"'([^']+)'")
 # and object fields (icon: "…") — match those directly, immune to any
 # quote desync elsewhere in the file.
 ICON_PROP_RE = re.compile(r"""icon\s*[:=]\s*["']([^"']+)["']""")
+# Icon names also appear inside JSX expressions (e.g.
+# icon={busy ? "progress_activity" : "cloud_download"}), which ICON_PROP_RE
+# cannot match. A stray quote elsewhere in a large file can also desync the
+# paired DQ_RE/SQ_RE scans, so match quote-delimited identifier tokens
+# directly — no state to desync, and the base/rules filters reject non-icons.
+ICON_WORD_RE = re.compile(r"""["']([a-z][a-z0-9_]{1,63})["']""")
+# Final safety net: every JS identifier/word token, filtered to real glyph
+# ligatures. Independent of quote pairing, template literals and JSX shape.
+WORD_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
 BT_RE = re.compile(r"`([^`$]+)`")
 
 
@@ -76,6 +86,12 @@ def collect_used_glyphs():
                 used.add(txt)
         for s in ICON_PROP_RE.findall(t):
             if s in base:
+                used.add(s)
+        for s in ICON_WORD_RE.findall(t):
+            if s in base:
+                used.add(s)
+        for s in WORD_TOKEN_RE.findall(t):
+            if s in base and s in rules:
                 used.add(s)
         for s in DQ_RE.findall(t) + SQ_RE.findall(t):
             if s in base:

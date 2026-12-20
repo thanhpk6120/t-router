@@ -7,9 +7,37 @@
 // the connection's own key talks straight to its upstream /models endpoint.
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 
-// Returns { ok: true, models } or { ok: false, status, error } with the
-// exact messages the models route historically returned, so callers keep
-// identical user-facing behavior.
+const COMPATIBLE_MODELS_TIMEOUT_MS = 20_000;
+
+async function fetchCompatibleModelsJson(url, headers) {
+  try {
+    const response = await fetch(url, {
+      method: "GET",
+      headers,
+      signal: AbortSignal.timeout(COMPATIBLE_MODELS_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => "");
+      return { ok: false, status: response.status, error: `Failed to fetch models: ${response.status}`, errorText };
+    }
+    const data = await response.json();
+    return { ok: true, models: data?.data || data?.models || [] };
+  } catch (error) {
+    const reason = error?.name === "TimeoutError"
+      ? `timed out after ${COMPATIBLE_MODELS_TIMEOUT_MS / 1000}s`
+      : (error?.message || "network error");
+    return {
+      ok: false,
+      status: 502,
+      error: `Failed to fetch models: ${reason}`,
+      errorText: String(error?.message || error),
+    };
+  }
+}
+
+// Returns { ok: true, models } or { ok: false, status, error }. Network and
+// parse failures are caught here so callers can fall back to the stored
+// catalog instead of surfacing a 500 on a transient upstream failure.
 export async function fetchCompatibleProviderModels(connection) {
   const provider = connection.provider;
   if (isOpenAICompatibleProvider(provider)) {
@@ -18,19 +46,10 @@ export async function fetchCompatibleProviderModels(connection) {
       return { ok: false, status: 400, error: "No base URL configured for OpenAI compatible provider", errorText: "" };
     }
     const url = `${baseUrl.replace(/\/$/, "")}/models`;
-    const response = await fetch(url, {
-      method: "GET",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${connection.apiKey}`,
-      },
+    return fetchCompatibleModelsJson(url, {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${connection.apiKey}`,
     });
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => "");
-      return { ok: false, status: response.status, error: `Failed to fetch models: ${response.status}`, errorText };
-    }
-    const data = await response.json();
-    return { ok: true, models: data.data || data.models || [] };
   }
 
   if (isAnthropicCompatibleProvider(provider)) {
@@ -43,21 +62,12 @@ export async function fetchCompatibleProviderModels(connection) {
       baseUrl = baseUrl.slice(0, -9);
     }
     const url = `${baseUrl}/models`;
-    const response = await fetch(url, {
-      method: "GET",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": connection.apiKey,
-        "anthropic-version": "2023-06-01",
-        "Authorization": `Bearer ${connection.apiKey}`,
-      },
+    return fetchCompatibleModelsJson(url, {
+      "Content-Type": "application/json",
+      "x-api-key": connection.apiKey,
+      "anthropic-version": "2023-06-01",
+      "Authorization": `Bearer ${connection.apiKey}`,
     });
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => "");
-      return { ok: false, status: response.status, error: `Failed to fetch models: ${response.status}`, errorText };
-    }
-    const data = await response.json();
-    return { ok: true, models: data.data || data.models || [] };
   }
 
   return { ok: false, status: 400, error: `Provider ${provider} is not OpenAI/Anthropic compatible`, errorText: "" };

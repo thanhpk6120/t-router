@@ -134,7 +134,9 @@ let warnedInitialPasswordIgnored = false;
 export async function ensurePasswordReady() {
   const settings = await getSettings();
   const stored = settings?.password;
-  const initial = process.env.INITIAL_PASSWORD;
+  const rawInitial = process.env.INITIAL_PASSWORD;
+  // A copied .env.example placeholder must never become a real password.
+  const initial = rawInitial && !["change-me-to-a-strong-password","your-password","changeme","change-me","password"].includes(rawInitial.trim().toLowerCase()) ? rawInitial : undefined;
   const hasInitial = typeof initial === "string" && initial.length > 0;
   if (stored && isBcryptHash(stored)) {
     if (hasInitial && isDefaultPasswordPending(settings)) {
@@ -170,8 +172,20 @@ export async function ensurePasswordReady() {
   return settings;
 }
 
+const PLACEHOLDER_JWT_SECRETS = new Set([
+  "change-me-to-a-long-random-secret",
+  "your-jwt-secret",
+  "jwt-secret",
+  "secret",
+  "changeme",
+  "change-me",
+]);
+
 function loadJwtSecret() {
-  if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
+  const envSecret = process.env.JWT_SECRET?.trim();
+  // A copied .env.example placeholder is public knowledge — never sign with
+  // it; fall through to the generated per-install secret instead.
+  if (envSecret && !PLACEHOLDER_JWT_SECRETS.has(envSecret.toLowerCase())) return envSecret;
   const file = path.join(DATA_DIR, "jwt-secret");
   try {
     return fs.readFileSync(file, "utf8").trim();

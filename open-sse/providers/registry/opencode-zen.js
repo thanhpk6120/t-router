@@ -1,3 +1,5 @@
+import { OPENCODE_CONSOLE_OAUTH } from "../shared.js";
+
 export default {
   id: "opencode-zen",
   priority: 205,
@@ -13,12 +15,14 @@ export default {
     textIcon: "OZ",
     website: "https://opencode.ai/auth",
     notice: {
-      text: "OpenCode Zen PAYG: pay-as-you-go. Paste a key from https://opencode.ai/auth.",
+      text: "OpenCode Zen PAYG: pay-as-you-go. Sign in with your OpenCode Console account or paste a key from https://opencode.ai/auth.",
       apiKeyUrl: "https://opencode.ai/auth",
     },
   },
   category: "apikey",
-  authModes: ["apikey"],
+  authModes: ["oauth", "apikey"],
+  hasOAuth: true,
+  oauth: OPENCODE_CONSOLE_OAUTH,
   transport: {
     baseUrl: "https://opencode.ai/zen/v1/chat/completions",
     headers: {},

@@ -16,6 +16,22 @@ import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM } from "../schema/index.js";
 
 const MAX_TOOL_NAME_LEN = 128;
 
+// Responses API "namespace" tools group sub-tools under a namespace name (Codex CLI
+// sends { type: "namespace", name: "functions", tools: [...] }). Chat Completions has
+// no namespace concept — flatten to the inner function/custom declarations, otherwise
+// the namespace itself is emitted as a nameless-parameters function called "functions".
+function flattenResponseTools(tools, out = []) {
+  for (const tool of tools) {
+    if (!tool || typeof tool !== "object") continue;
+    if (tool.type === "namespace" && Array.isArray(tool.tools)) {
+      flattenResponseTools(tool.tools, out);
+      continue;
+    }
+    out.push(tool);
+  }
+  return out;
+}
+
 /**
  * Convert OpenAI Responses API request to OpenAI Chat Completions format
  */
@@ -178,10 +194,10 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
   // explicit `name` field and cannot be represented as Chat Completions function declarations.
   // Filter them out to avoid sending nameless functionDeclarations to downstream providers
   // such as Gemini, which strictly validates function names.
-  const responseTools = [
+  const responseTools = flattenResponseTools([
     ...(Array.isArray(body.tools) ? body.tools : []),
     ...additionalTools,
-  ];
+  ]);
   if (responseTools.length > 0) {
     result.tools = responseTools
       .map(tool => {

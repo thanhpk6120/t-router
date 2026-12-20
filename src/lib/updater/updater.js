@@ -22,7 +22,13 @@ const appPort = parseInt(process.env.UPDATER_APP_PORT || "20126", 10);
 
 // Data directory (match mitm/paths.js logic)
 function getDataDir() {
-  if (process.env.DATA_DIR) return process.env.DATA_DIR;
+  let configured = process.env.DATA_DIR;
+  if (configured) {
+    if (configured === "~" || configured.startsWith("~/") || configured.startsWith("~\\")) {
+      configured = path.join(os.homedir(), configured.slice(1));
+    }
+    return configured;
+  }
   if (process.platform === "win32") {
     return path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "trouter");
   }

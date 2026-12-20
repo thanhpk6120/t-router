@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { getAdapter } from "../driver.js";
 import { keyAccessFromColumns, keyAccessToColumns } from "@/shared/utils/keyAccess.js";
-import { hashApiKey, isHashedApiKey, verifyApiKeyHash } from "@/shared/utils/apiKey.js";
+import { hashApiKey, isHashedApiKey, parseHashedApiKey, verifyApiKeyHash } from "@/shared/utils/apiKey.js";
 import { encryptRevealValue, decryptRevealValue } from "@/lib/atRestCrypto.js";
 import { KEY_ACCESS_UNRESTRICTED } from "@/shared/constants/keyAccess.js";
 import { invalidateModelsListCache } from "@/sse/services/modelsListCache.js";
@@ -80,14 +80,75 @@ export function isKeyExpired(expiresAt, now = Date.now()) {
   return t <= now;
 }
 
+// Legacy rows hashed before keyEnc envelopes existed (audit item 3) have
+// no recoverable raw value on the apiKeys row itself, so their Copy button
+// disappears. usageHistory retains the exact key presented on each request;
+// when a candidate's SHA-256 matches the stored hash digest we seal it into
+// the same AES-GCM envelope used for new keys. Exact digest match only —
+// no match leaves the row unrecoverable (regenerate to copy), and
+// plaintext is never written back to apiKeys. The pending id set is cached
+// per adapter so unrecoverable rows never rescan usageHistory on every
+// list, while a newly added legacy row still gets one attempt.
+const legacyRecoveryDone = new WeakMap();
+
+function recoverLegacyKeyEnvelopes(db) {
+  if (!db || typeof db.all !== "function" || typeof db.run !== "function") return 0;
+  try {
+    if (!ensureKeyEncColumn(db)) return 0;
+    const pending = db.all(`SELECT id, key FROM apiKeys WHERE keyEnc IS NULL AND key LIKE 'sha256:%'`) || [];
+    if (!pending.length) return 0;
+    const pendingSig = pending.map((row) => row.id).sort().join(",");
+    if (legacyRecoveryDone.get(db) === pendingSig) return 0;
+    legacyRecoveryDone.set(db, pendingSig);
+    const byDigest = new Map();
+    for (const row of pending) {
+      const parsed = parseHashedApiKey(row.key);
+      if (parsed) byDigest.set(parsed.digest, { id: row.id, key: row.key });
+    }
+    if (!byDigest.size) return 0;
+    let candidates = [];
+    try {
+      candidates = db.all(`SELECT DISTINCT apiKey FROM usageHistory WHERE apiKey IS NOT NULL AND apiKey <> ''`) || [];
+    } catch {
+      return 0;
+    }
+    let recovered = 0;
+    for (const candidate of candidates) {
+      const raw = candidate?.apiKey;
+      if (typeof raw !== "string" || !raw || raw.startsWith("sha256:")) continue;
+      const parsed = parseHashedApiKey(hashApiKey(raw));
+      const entry = parsed && byDigest.get(parsed.digest);
+      if (!entry) continue;
+      const enc = encryptRevealValue(raw);
+      if (!enc) continue;
+      const res = db.run(`UPDATE apiKeys SET keyEnc = ? WHERE id = ? AND key = ? AND keyEnc IS NULL`, [enc, entry.id, entry.key]);
+      if ((res?.changes ?? 0) > 0) {
+        recovered++;
+        byDigest.delete(parsed.digest);
+      }
+      if (!byDigest.size) break;
+    }
+    if (recovered > 0) {
+      // New remaining set differs from pendingSig, so the next call gets one
+      // more attempt only if a row could not be matched above.
+      legacyRecoveryDone.delete(db);
+    }
+    return recovered;
+  } catch {
+    return 0;
+  }
+}
+
 export async function getApiKeys() {
   const db = await getAdapter();
+  recoverLegacyKeyEnvelopes(db);
   const rows = db.all(`SELECT * FROM apiKeys ORDER BY createdAt ASC`);
   return rows.map(rowToKey);
 }
 
 export async function getApiKeyById(id) {
   const db = await getAdapter();
+  recoverLegacyKeyEnvelopes(db);
   const row = db.get(`SELECT * FROM apiKeys WHERE id = ?`, [id]);
   return rowToKey(row);
 }
@@ -99,6 +160,7 @@ export async function getApiKeyById(id) {
 // list/read route, never an API-key-authenticated caller.
 export async function getApiKeyEncById(id) {
   const db = await getAdapter();
+  recoverLegacyKeyEnvelopes(db);
   if (!ensureKeyEncColumn(db)) return null;
   const row = db.get(`SELECT keyEnc FROM apiKeys WHERE id = ?`, [id]);
   return row?.keyEnc || null;

@@ -2,6 +2,7 @@ import { AntigravityExecutor } from "./antigravity.js";
 import { AzureExecutor } from "./azure.js";
 import { BedrockExecutor } from "./bedrock.js";
 import { GeminiCLIExecutor } from "./gemini-cli.js";
+import { GoogleAiPlanExecutor } from "./google-ai-plan.js";
 import { GithubExecutor } from "./github.js";
 import { IFlowExecutor } from "./iflow.js";
 import { QoderExecutor } from "./qoder.js";
@@ -9,6 +10,7 @@ import { KiroExecutor } from "./kiro.js";
 import { KimchiExecutor } from "./kimchi.js";
 import { KimiExecutor } from "./kimi.js";
 import { CodexExecutor } from "./codex.js";
+import { ChatGptExecutor } from "./chatgpt.js";
 import { CursorExecutor } from "./cursor.js";
 import { VertexExecutor } from "./vertex.js";
 import { OpenCodeExecutor } from "./opencode.js";
@@ -38,12 +40,14 @@ import { ClaudeExecutor } from "./claude.js";
 import { MinimaxCodeExecutor } from "./minimax-code.js";
 import { DevinCliExecutor } from "./devin-cli.js";
 import { MistralExecutor } from "./mistral.js";
+import { OrcaRouterExecutor } from "./orcarouter.js";
 
 const executors = {
   antigravity: new AntigravityExecutor(),
   azure: new AzureExecutor(),
   claude: new ClaudeExecutor(),
   "gemini-cli": new GeminiCLIExecutor(),
+  "google-ai-plan": new GoogleAiPlanExecutor(),
   github: new GithubExecutor(),
   iflow: new IFlowExecutor(),
   qoder: new QoderExecutor(),
@@ -52,6 +56,7 @@ const executors = {
   kimchi: new KimchiExecutor(),
   kimi: new KimiExecutor(),
   codex: new CodexExecutor(),
+  chatgpt: new ChatGptExecutor(),
   cursor: new CursorExecutor(),
   cu: new CursorExecutor(), // Alias for cursor
   vertex: new VertexExecutor("vertex"),
@@ -86,6 +91,7 @@ const executors = {
   "minimax-code-global": new MinimaxCodeExecutor("minimax-code-global"),
   "devin-cli": new DevinCliExecutor(),
   mistral: new MistralExecutor(),
+  orcarouter: new OrcaRouterExecutor(),
   bedrock: new BedrockExecutor(),
   br: new BedrockExecutor(), // Alias for bedrock
   // Second Bedrock entry for xAI's Grok, which speaks OpenAI Chat Completions rather than the
@@ -144,3 +150,6 @@ export { default as ZedExecutor } from "./zed.js";
 export { default as WindsurfExecutor } from "./windsurf.js";
 export { DevinCliExecutor } from "./devin-cli.js";
 export { MistralExecutor } from "./mistral.js";
+export { GoogleAiPlanExecutor } from "./google-ai-plan.js";
+export { ChatGptExecutor } from "./chatgpt.js";
+export { OrcaRouterExecutor } from "./orcarouter.js";

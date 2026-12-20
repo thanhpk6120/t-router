@@ -97,10 +97,15 @@ RUN mkdir -p /app/data && chown -R node:node /app && \
 # Avoid a full distribution upgrade in the runtime image. It makes builds less
 # reproducible and is unrelated to installing the runtime entrypoint helper.
 RUN apk add --no-cache su-exec ffmpeg && \
-  printf '#!/bin/sh\nchown -R node:node /app/data /app/data-home 2>/dev/null\nexec su-exec node "$@"\n' > /entrypoint.sh && \
+  printf '#!/bin/sh\nmkdir -p "${DATA_DIR:-/app/data}" /app/data-home 2>/dev/null\nchown -R node:node "${DATA_DIR:-/app/data}" /app/data-home 2>/dev/null\nexec su-exec node "$@"\n' > /entrypoint.sh && \
   chmod +x /entrypoint.sh
 
 EXPOSE 20126
+
+# Shell form so ${PORT} expands: deployments may override PORT (e.g. 80);
+# a hardcoded-port healthcheck then always fails and restart-loops the service.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
+  CMD wget -qO- "http://127.0.0.1:${PORT:-20126}/api/health" || exit 1
 
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["node", "custom-server.js"]

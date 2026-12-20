@@ -51,10 +51,48 @@ describe("checkFallbackError — request-scoped vs account-scoped failures", () 
     });
   });
 
-  it("still falls back with backoff for a 402 credit error", () => {
-    // The credit text rule fires before the 402 status rule, as before.
+  it("parks a 402 credit error for the billing day, not 2s backoff", () => {
+    // Credit exhaustion does not refill in seconds; the generic text rule
+    // used to win over the 402 status rule and hand back rate-limit
+    // backoff, so the router kept re-picking a broke account.
     expect(checkFallbackError(402, "insufficient credits")).toEqual({
+      shouldFallback: true, cooldownMs: 24 * 60 * 60 * 1000, modelScoped: false,
+    });
+    expect(checkFallbackError(402, "Your credit balance is too low to access the API")).toEqual({
+      shouldFallback: true, cooldownMs: 24 * 60 * 60 * 1000, modelScoped: false,
+    });
+    // Same wording on a 429 is a throttle, not billing.
+    expect(checkFallbackError(429, "insufficient credit")).toEqual({
       shouldFallback: true, cooldownMs: 2000, newBackoffLevel: 1,
+    });
+  });
+
+  it("groq 413 rate_limit_exceeded earns backoff despite the 4xx short-circuit", () => {
+    // Groq TPM quota arrives as 413; 413 has no status rule, so generic
+    // text rules were dead behind the request-scoped short-circuit.
+    const body = JSON.stringify({ error: { code: "rate_limit_exceeded", message: "Request too large for model: tokens per minute (TPM) limit" } });
+    expect(checkFallbackError(413, body, 0, "groq")).toEqual({
+      shouldFallback: true, cooldownMs: 2000, newBackoffLevel: 1,
+    });
+    expect(checkFallbackError(413, "tokens per minute exceeded", 0, "groq").shouldFallback).toBe(true);
+    // Another provider's 413 stays request-scoped.
+    expect(checkFallbackError(413, body, 0, "dahl")).toEqual({
+      shouldFallback: false, cooldownMs: 0, requestScoped: true,
+    });
+  });
+
+  it("holds a billing-exhausted (402) account out for a full day, not 2 minutes", () => {
+    // Mistral billing_no_api_budget_configured / Tokenharbor paid-model 402:
+    // no credit wording, so the 402 status rule fires. Billing exhaustion
+    // is account-wide and does not self-heal in minutes — a 2-minute lock
+    // meant the router kept re-picking exhausted accounts.
+    // modelScoped: false since 6cbc8d2e (non-backoff rules always carry it;
+    // only the nvidia "degraded" rule sets it true).
+    expect(checkFallbackError(402, "You need a subscription to access this API.")).toEqual({
+      shouldFallback: true, cooldownMs: 24 * 60 * 60 * 1000, modelScoped: false,
+    });
+    expect(checkFallbackError(402, "Payment Required")).toEqual({
+      shouldFallback: true, cooldownMs: 24 * 60 * 60 * 1000, modelScoped: false,
     });
   });
 
@@ -76,6 +114,40 @@ describe("checkFallbackError — request-scoped vs account-scoped failures", () 
   it("does not fall back for an ordinary bad request", () => {
     expect(checkFallbackError(400, "Bad request")).toEqual({
       shouldFallback: false, cooldownMs: 0, requestScoped: true,
+    });
+  });
+
+  // Exhausted quota is not a throttle: the daily/free allowance does not
+  // refill inside the <=5 min rate-limit backoff, so these bodies park the
+  // account for a full hour instead of re-entering rotation every few
+  // minutes to collect another certain 429 (Malibu quota_exhausted).
+  it.each([
+    "quota_exhausted",
+    '{"error":{"code":"quota_exhausted","message":"quota exhausted"}}',
+    "insufficient_credits",
+    "No daily free token quota remaining",
+    "Daily quota exceeded for this API key",
+    // Priority: exhausted wording wins over generic backoff wording in the
+    // same body ("rate limit" / "quota exceeded" substrings included).
+    "rate limit: quota_exhausted",
+    "rate limit exceeded — daily quota exceeded",
+  ])("parks exhausted-quota wording for 1h, not rate-limit backoff: %s", (message) => {
+    expect(checkFallbackError(429, message)).toEqual({
+      shouldFallback: true, cooldownMs: 3600000, modelScoped: false,
+    });
+    // Park does not escalate with backoff level.
+    expect(checkFallbackError(429, message, 9).cooldownMs).toBe(3600000);
+  });
+
+  it("plain throttle wording still gets exponential backoff, not the park", () => {
+    expect(checkFallbackError(429, "rate limit reached")).toEqual({
+      shouldFallback: true, cooldownMs: 2000, newBackoffLevel: 1,
+    });
+    expect(checkFallbackError(429, "quota exceeded")).toEqual({
+      shouldFallback: true, cooldownMs: 2000, newBackoffLevel: 1,
+    });
+    expect(checkFallbackError(429, "insufficient credit")).toEqual({
+      shouldFallback: true, cooldownMs: 2000, newBackoffLevel: 1,
     });
   });
 

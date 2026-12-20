@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo, Fragment } from "react";
+import { USAGE_VALUE_COLUMNS } from "@/shared/utils/usageGrouping";
 import PropTypes from "prop-types";
 import Card from "@/shared/components/Card";
 import Badge from "@/shared/components/Badge";
@@ -143,17 +144,17 @@ export default function UsageTable({
   const valueColumns = useMemo(() => {
     if (viewMode === "tokens") {
       return [
-        { field: "promptTokens", label: "Input Tokens" },
-        { field: "cachedTokens", label: "Cached" },
-        { field: "completionTokens", label: "Output Tokens" },
-        { field: "totalTokens", label: "Total Tokens" },
+        { ...USAGE_VALUE_COLUMNS.tokens[0], label: "Input Tokens" },
+        { ...USAGE_VALUE_COLUMNS.tokens[1], label: "Cached" },
+        { ...USAGE_VALUE_COLUMNS.tokens[2], label: "Output Tokens" },
+        { ...USAGE_VALUE_COLUMNS.tokens[3], label: "Total Tokens" },
       ];
     }
     return [
-      { field: "promptTokens", label: "Input Cost (est.)" },
-      { field: "cachedCost", label: "Cached Cost (est.)" },
-      { field: "completionTokens", label: "Output Cost (est.)" },
-      { field: "cost", label: "Total Cost (est.)" },
+      { ...USAGE_VALUE_COLUMNS.costs[0], label: "Input Cost (est.)" },
+      { ...USAGE_VALUE_COLUMNS.costs[1], label: "Cached Cost (est.)" },
+      { ...USAGE_VALUE_COLUMNS.costs[2], label: "Output Cost (est.)" },
+      { ...USAGE_VALUE_COLUMNS.costs[3], label: "Total Cost (est.)" },
     ];
   }, [viewMode]);
 

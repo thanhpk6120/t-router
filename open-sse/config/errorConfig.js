@@ -142,6 +142,12 @@ const COOLDOWN = {
   // full day instead. A successful call (credit restored) still clears the
   // state immediately via clearAccountError.
   billing: 24 * 60 * 60 * 1000,
+  // Quota fully exhausted (daily/free allowance spent, credits gone) is not
+  // a throttle: nothing refills within the rate-limit backoff window
+  // (<=5 min), so re-picking the account every few minutes just burns
+  // rotation slots on a certain 429. Park it for an hour; a success after
+  // the window (or a manual reset) clears the state as usual.
+  quotaExhausted: 3600000,
 };
 
 /**
@@ -162,9 +168,26 @@ export const ERROR_RULES = [
   // NVIDIA NIM returns 400 with "degraded" when specific model cluster is unhealthy.
   // Lock only the degraded model (modelScoped: true) without locking the API key.
   { provider: "nvidia", text: "degraded", cooldownMs: 15 * 60 * 1000, modelScoped: true },
+  // Groq reports a per-minute token quota (TPM) as HTTP 413 with its own
+  // `rate_limit_exceeded` code. 413 has no status rule, so the generic
+  // text rules below never fire — the request-scoped 4xx short-circuit in
+  // checkFallbackError returns first and the account earns no cooldown.
+  // Provider-scoped rules are checked before that short-circuit.
+  { provider: "groq", text: "rate_limit_exceeded", backoff: true },
+  { provider: "groq", text: "tokens per minute",   backoff: true },
+  { provider: "groq", text: "requests per minute", backoff: true },
   { text: "no credentials",           cooldownMs: COOLDOWN.long },
   { text: "request not allowed",      cooldownMs: COOLDOWN.short },
   { text: "improperly formed request", cooldownMs: COOLDOWN.long },
+  // Exhausted-quota wording parks for an hour (COOLDOWN.quotaExhausted).
+  // Must precede the generic backoff rules below: "daily quota exceeded"
+  // contains "quota exceeded", and exhausted-credit bodies often also say
+  // "rate limit" — matching those first would hand back the <=5 min
+  // throttle backoff this park exists to avoid.
+  { text: "quota_exhausted",          cooldownMs: COOLDOWN.quotaExhausted },
+  { text: "insufficient_credits",     cooldownMs: COOLDOWN.quotaExhausted },
+  { text: "no daily free token quota", cooldownMs: COOLDOWN.quotaExhausted },
+  { text: "daily quota exceeded",     cooldownMs: COOLDOWN.quotaExhausted },
   { text: "rate limit",               backoff: true },
   { text: "too many requests",        backoff: true },
   // Groq reports a per-minute token quota (TPM) as HTTP 413 with its own
@@ -181,6 +204,13 @@ export const ERROR_RULES = [
   // transient cooldown instead of rate-limit backoff.
   { text: "exceeded your current quota", backoff: true },
   { text: "quota exceeded",           backoff: true },
+  // Credit exhaustion on a 402 is billing, not a throttle: the generic
+  // text rules below matched first and handed back a 2s backoff, so the
+  // router kept re-picking a broke account. Status+text rules (both must
+  // match) park it for the billing day; the same wording on a 429 stays
+  // rate-limit backoff via the generic rules.
+  { status: 402, text: "insufficient credit",      cooldownMs: COOLDOWN.billing },
+  { status: 402, text: "credit balance is too low", cooldownMs: COOLDOWN.billing },
   { text: "insufficient credit",      backoff: true },
   { text: "credit balance is too low", backoff: true },
   { text: "capacity",                 backoff: true },

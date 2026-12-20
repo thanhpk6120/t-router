@@ -29,15 +29,19 @@ export default {
     textIcon: "OD",
     website: "https://go.open-design.ai",
     notice: {
-      text: "OpenDesign Go subscription (Go: $8 first month, then $10/mo). Paste your API key to reach DeepSeek, GLM, Kimi, MiMo, Qwen, GPT, Claude, Gemini and Grok over the OpenAI, Anthropic and Responses wires.",
+      text: "OpenDesign Go subscription (Go: $8 first month, then $10/mo). Sign in once to get the runtime and quota keys, or paste an API key. One key reaches DeepSeek, GLM, Kimi, MiMo, Qwen, GPT, Claude, Gemini and Grok over the OpenAI, Anthropic and Responses wires.",
       apiKeyUrl: "https://open-design.ai/cloud/api-keys",
     },
   },
   category: "apikey",
   authType: "apikey",
   authModes: [
+    "oauth",
     "apikey",
   ],
+  // Device sign-in is the only way to obtain the control-plane key: it returns
+  // both the runtime key (model traffic) and the control key (quota).
+  hasOAuth: true,
   transport: {
     baseUrl: "https://amr-link.open-design.ai/v1/chat/completions",
     validateUrl: "https://amr-link.open-design.ai/v1/models",

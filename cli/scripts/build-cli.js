@@ -157,7 +157,7 @@ function assertRequiredApiArtifacts(cliAppDir) {
 // build-time DB and its migration backups; the running server also writes
 // `route-cache` pages under the dist dir. Both are pruned here so the tarball
 // carries only what a user needs.
-const PUBLISH_JUNK_DIR_NAMES = new Set([".build-home", ".trouter", "route-cache", "data-home"]);
+const PUBLISH_JUNK_DIR_NAMES = new Set([".build-home", ".trouter", ".9router", "route-cache", "data-home"]);
 const PUBLISH_JUNK_FILE_PATTERNS = [/\.sqlite(-wal|-shm)?$/i, /\.log$/i];
 
 function prunePublishJunk(rootDir, distDirName) {

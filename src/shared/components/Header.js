@@ -11,7 +11,7 @@ import { getNameFontStyle, DEFAULT_NAME } from "@/shared/constants/nameStyles";
 import { cn } from "@/shared/utils/cn";
 import { useHeaderSearchStore, isHeaderSearchPath } from "@/store/headerSearchStore";
 import { OAUTH_PROVIDERS, APIKEY_PROVIDERS } from "@/shared/constants/config";
-import { MEDIA_PROVIDER_KINDS, AI_PROVIDERS } from "@/shared/constants/providers";
+import { MEDIA_PROVIDER_KINDS, WEB_KIND_CONFIGS, AI_PROVIDERS } from "@/shared/constants/providers";
 import { getProviderIconSrc } from "@/shared/utils/providerIcon";
 import { translate } from "@/i18n/runtime";
 
@@ -23,14 +23,17 @@ const getPageInfo = (pathname) => {
   if (mediaDetailMatch) {
     const kindId = mediaDetailMatch[1];
     const providerId = mediaDetailMatch[2];
-    const kindConfig = MEDIA_PROVIDER_KINDS.find((k) => k.id === kindId);
+    const kindConfig = MEDIA_PROVIDER_KINDS.find((k) => k.id === kindId) || WEB_KIND_CONFIGS[kindId];
+    const kindHref = WEB_KIND_CONFIGS[kindId]
+      ? "/dashboard/media-providers/web"
+      : `/dashboard/media-providers/${kindId}`;
     const provider = AI_PROVIDERS[providerId];
     return {
       title: provider?.name || providerId,
       description: "",
       breadcrumbs: [
-        { label: "Media Providers", href: `/dashboard/media-providers/${kindId}` },
-        { label: kindConfig?.label || kindId, href: `/dashboard/media-providers/${kindId}` },
+        { label: "Media Providers", href: kindHref },
+        { label: kindConfig?.label || kindId, href: kindHref },
         { label: provider?.name || providerId, image: getProviderIconSrc(providerId) },
       ],
     };

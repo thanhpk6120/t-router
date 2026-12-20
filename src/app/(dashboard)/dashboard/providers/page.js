@@ -149,7 +149,7 @@ function getStatusDisplay(connected, error, errorCode, opts = {}) {
     // "192 Connected" would render as "192Terhubung". The error badge
     // below already uses this single-string form.
     const badge = (
-      <Badge variant="success" size="sm" dot>
+      <Badge key="connected" variant="success" size="sm" dot>
         {`${shown} Connected`}
       </Badge>
     );

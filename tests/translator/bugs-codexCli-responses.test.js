@@ -20,6 +20,30 @@ describe("Codex CLI Responses → OpenAI", () => {
     expect(asst?.tool_calls?.length ?? 0, "empty tool_calls[] produced").toBeGreaterThan(0);
   });
 
+  it("flattens Codex namespace tools into flat function declarations", () => {
+    const out = R2O({
+      input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] }],
+      tools: [
+        {
+          type: "namespace",
+          name: "functions",
+          description: "",
+          tools: [
+            {
+              type: "function",
+              name: "exec_command",
+              description: "Run a command",
+              parameters: { type: "object", properties: { cmd: { type: "string" } } },
+            },
+            { type: "custom", name: "exec", description: "Run JS", format: { type: "text" } },
+          ],
+        },
+      ],
+    });
+    expect(out.tools.map((t) => t.function.name)).toEqual(["exec_command", "exec"]);
+    expect(out.tools.some((t) => t.function.name === "functions")).toBe(false);
+  });
+
   it("function_call arguments end up as a string", () => {
     const out = R2O({
       input: [{ type: "function_call", call_id: "c1", name: "f", arguments: { a: 1 } }],
