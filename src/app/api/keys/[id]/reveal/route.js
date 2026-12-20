@@ -4,7 +4,7 @@ import { getApiKeyById } from "@/lib/localDb";
 // directly because @/lib/localDb does not re-export them in pro.31 (see
 // src/models/index.js); add them to localDb if this import is ever moved.
 import { getApiKeyEncById, decryptStoredApiKey } from "@/lib/db/repos/apiKeysRepo.js";
-import { isKeyConfigured } from "@/lib/atRestCrypto.js";
+import { isRevealKeyConfigured } from "@/lib/atRestCrypto.js";
 import { requireDashboardAuth, logAdminEvent } from "@/lib/admin/requireAdmin.js";
 import { checkDashboardThrottle, DASHBOARD_THROTTLE_MAX_TEST } from "@/lib/auth/dashboardThrottle";
 
@@ -58,7 +58,7 @@ export async function POST(request, { params }) {
     }
     const raw = decryptStoredApiKey(keyEnc);
     if (!raw) {
-      const hint = isKeyConfigured()
+      const hint = isRevealKeyConfigured()
         ? "kunci kredensial server tidak cocok dengan envelope ini"
         : "kunci kredensial server (PRO_CREDENTIAL_KEY) belum dikonfigurasi";
       return NextResponse.json(

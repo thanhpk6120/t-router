@@ -2,7 +2,7 @@ import { v4 as uuidv4 } from "uuid";
 import { getAdapter } from "../driver.js";
 import { keyAccessFromColumns, keyAccessToColumns } from "@/shared/utils/keyAccess.js";
 import { hashApiKey, isHashedApiKey, verifyApiKeyHash } from "@/shared/utils/apiKey.js";
-import { encryptValue, decryptValue, isKeyConfigured } from "@/lib/atRestCrypto.js";
+import { encryptRevealValue, decryptRevealValue } from "@/lib/atRestCrypto.js";
 import { KEY_ACCESS_UNRESTRICTED } from "@/shared/constants/keyAccess.js";
 import { invalidateModelsListCache } from "@/sse/services/modelsListCache.js";
 import { isInternalApiToken } from "@/lib/auth/internalToken.js";
@@ -44,8 +44,8 @@ function migrateStoredKeyToHash(db, row) {
     // (4 live keys were still plaintext because they'd never been validated
     // since the migration landed; their raw values would have been lost.)
     // Only when the credential key is configured and no envelope exists yet.
-    const enc = !row.keyEnc && isKeyConfigured() ? encryptValue(row.key) : null;
-    const res = enc && ensureKeyEncColumn(db)
+    const enc = !row.keyEnc && ensureKeyEncColumn(db) ? encryptRevealValue(row.key) : null;
+    const res = enc
       ? db.run(`UPDATE apiKeys SET key = ?, keyEnc = ? WHERE id = ? AND key = ?`, [hashed, enc, row.id, row.key])
       : db.run(`UPDATE apiKeys SET key = ? WHERE id = ? AND key = ?`, [hashed, row.id, row.key]);
     if ((res?.changes ?? 0) > 0) return { ...row, key: hashed, keyEnc: enc || row.keyEnc || null };
@@ -112,7 +112,7 @@ export async function getApiKeyEncById(id) {
 // Never throws, never returns the envelope itself.
 export function decryptStoredApiKey(keyEnc) {
   if (!keyEnc || typeof keyEnc !== "string") return null;
-  const out = decryptValue(keyEnc);
+  const out = decryptRevealValue(keyEnc);
   if (!out || out === keyEnc) return null;
   return out;
 }
@@ -177,7 +177,7 @@ export async function createApiKey(name, machineId, opts = {}) {
   // key is configured — encryptValue without it returns plaintext, which
   // must never be stored. NULL means "not copyable" (reveal 410s).
   const hasKeyEnc = ensureKeyEncColumn(db);
-  const keyEnc = hasKeyEnc && isKeyConfigured() ? encryptValue(key) : null;
+  const keyEnc = hasKeyEnc ? encryptRevealValue(key) : null;
   if (hasKeyEnc) {
     db.run(
       `INSERT INTO apiKeys(id, key, name, machineId, isActive, createdAt, expiresAt, accessRestricted, accessAllow, keyEnc) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -217,7 +217,7 @@ export async function updateApiKey(id, data) {
     // NULL (never plaintext). A round-tripped hash keeps the old envelope.
     const isNewPlaintext = typeof merged.key === "string" && merged.key && !isHashedApiKey(merged.key);
     const nextKeyEnc = isNewPlaintext
-      ? (hasKeyEnc && isKeyConfigured() ? encryptValue(merged.key) : null)
+      ? (hasKeyEnc ? encryptRevealValue(merged.key) : null)
       : (row.keyEnc || null);
     const cols = keyAccessToColumns(merged.access);
     if (hasKeyEnc) {

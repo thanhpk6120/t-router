@@ -2,19 +2,26 @@
 // AES-256-GCM over the sensitive fields of a connection's stored `data`
 // JSON (API keys, OAuth access/refresh/id tokens, client secrets).
 // Key: env PRO_CREDENTIAL_KEY — 64 hex chars or base64 of 32 bytes.
-// The key is NEVER logged and NEVER committed; without it, writes stay
-// plaintext (legacy) and reads fall back to plaintext, so existing
+// The key is NEVER logged and NEVER committed; without it, connection/proxy
+// writes stay plaintext (legacy) and reads fall back to plaintext, so existing
 // connections never break. With it, new/updated credentials encrypt on
 // write and legacy rows decrypt transparently; an explicit migration
 // (POST /api/settings/encryption) re-writes legacy rows through the same
 // encrypt-on-write path. Migration is reversible: decrypt with the same
 // key, or re-save with the key unset, restores plaintext.
+//
+// API key reveal envelopes (apiKeys.keyEnc) opt into a local DATA_DIR
+// credential-key fallback (mode 0600, atomic linkSync) ONLY when
+// PRO_CREDENTIAL_KEY is unset, and decryptRevealValue falls back read-only
+// to an existing file key if PRO_CREDENTIAL_KEY is configured later.
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { DATA_DIR } from "@/lib/dataDir.js";
 
 export const SENSITIVE_FIELDS = ["apiKey", "accessToken", "refreshToken", "idToken", "secret", "clientSecret", "token"];
 
-export function getEncryptionKey() {
-  const raw = (process.env.PRO_CREDENTIAL_KEY || "").trim();
+function parseKey(raw) {
   if (!raw) return null;
   try {
     if (/^[0-9a-fA-F]{64}$/.test(raw)) return Buffer.from(raw, "hex");
@@ -24,7 +31,107 @@ export function getEncryptionKey() {
   return null;
 }
 
+export function getEncryptionKey() {
+  return parseKey((process.env.PRO_CREDENTIAL_KEY || "").trim());
+}
+
 export function isKeyConfigured() { return getEncryptionKey() !== null; }
+
+let cachedFileKey = null;
+function readExistingFileKey() {
+  if (cachedFileKey) return cachedFileKey;
+  const file = path.join(DATA_DIR, "credential-key");
+  try {
+    const parsed = parseKey(fs.readFileSync(file, "utf8").trim());
+    if (parsed) {
+      cachedFileKey = parsed;
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+function loadOrCreateFileKey() {
+  const existing = readExistingFileKey();
+  if (existing) return existing;
+  const file = path.join(DATA_DIR, "credential-key");
+  const tmp = path.join(DATA_DIR, `.credential-key.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const generated = randomBytes(32).toString("hex");
+    fs.writeFileSync(tmp, generated, { mode: 0o600, flag: "wx" });
+    try {
+      fs.linkSync(tmp, file);
+      cachedFileKey = Buffer.from(generated, "hex");
+      return cachedFileKey;
+    } catch (err) {
+      if (err?.code === "EEXIST") return readExistingFileKey();
+      if (["EPERM", "ENOTSUP", "ENOSYS", "EXDEV", "EINVAL"].includes(err?.code)) {
+        try {
+          fs.writeFileSync(file, generated, { mode: 0o600, flag: "wx" });
+          cachedFileKey = Buffer.from(generated, "hex");
+          return cachedFileKey;
+        } catch {
+          return readExistingFileKey();
+        }
+      }
+      return readExistingFileKey();
+    }
+  } catch {
+    return readExistingFileKey();
+  } finally {
+    try { fs.unlinkSync(tmp); } catch {}
+  }
+}
+
+export function getRevealEncryptionKey() {
+  const rawEnv = (process.env.PRO_CREDENTIAL_KEY || "").trim();
+  if (rawEnv) return parseKey(rawEnv);
+  return loadOrCreateFileKey();
+}
+
+export function isRevealKeyConfigured() {
+  return getEncryptionKey() !== null || readExistingFileKey() !== null;
+}
+
+function encryptWithKey(plaintext, key) {
+  if (!key || typeof plaintext !== "string") return plaintext;
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const data = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+  return JSON.stringify({ v: 1, iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: data.toString("base64") });
+}
+
+function decryptWithKey(value, key) {
+  if (!key) return null;
+  try {
+    const p = JSON.parse(value);
+    const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(p.iv, "base64"));
+    decipher.setAuthTag(Buffer.from(p.tag, "base64"));
+    return Buffer.concat([decipher.update(Buffer.from(p.data, "base64")), decipher.final()]).toString("utf8");
+  } catch { return null; }
+}
+
+export function encryptRevealValue(plaintext) {
+  const key = getRevealEncryptionKey();
+  if (!key || typeof plaintext !== "string") return null;
+  return encryptWithKey(plaintext, key);
+}
+
+export function decryptRevealValue(value) {
+  if (!isEnvelope(value)) return value;
+  const envKey = getEncryptionKey();
+  if (envKey) {
+    const out = decryptWithKey(value, envKey);
+    if (out !== null) return out;
+  }
+  const fileKey = readExistingFileKey();
+  if (fileKey) {
+    const out = decryptWithKey(value, fileKey);
+    if (out !== null) return out;
+  }
+  return value;
+}
 
 function isEnvelope(value) {
   if (typeof value !== "string") return false;

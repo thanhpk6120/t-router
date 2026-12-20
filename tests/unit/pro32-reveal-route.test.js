@@ -32,6 +32,7 @@ vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({
 
 vi.mock("@/lib/atRestCrypto.js", () => ({
   isKeyConfigured: mocks.isKeyConfigured,
+  isRevealKeyConfigured: mocks.isKeyConfigured,
 }));
 
 vi.mock("@/lib/admin/requireAdmin.js", () => ({

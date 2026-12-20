@@ -66,14 +66,52 @@ describe("keyEnc envelope (create / reveal / rotate)", () => {
     expect(row.key).not.toContain(createdRaw);
   });
 
-  it("stores no envelope when no credential key is configured (reveal 410 case)", async () => {
+  it("seals an envelope via the DATA_DIR credential-key fallback when env is unset and still decrypts after PRO_CREDENTIAL_KEY is set later", async () => {
     delete process.env.PRO_CREDENTIAL_KEY;
     try {
       const created = await keysRepo.createApiKey("no-env-key", MACHINE_ID);
-      expect(await keysRepo.getApiKeyEncById(created.id)).toBeNull();
-      expect((await keysRepo.getApiKeyById(created.id)).hasReveal).toBe(false);
+      const enc = await keysRepo.getApiKeyEncById(created.id);
+      expect(enc).not.toBeNull();
+      expect(fs.existsSync(path.join(tempDir, "credential-key"))).toBe(true);
+      expect((await keysRepo.getApiKeyById(created.id)).hasReveal).toBe(true);
+      expect(keysRepo.decryptStoredApiKey(enc)).toBe(created.key);
+
+      // Setting PRO_CREDENTIAL_KEY later must not break decryption of previously sealed envelopes.
+      process.env.PRO_CREDENTIAL_KEY = TEST_CRED_KEY;
+      expect(keysRepo.decryptStoredApiKey(enc)).toBe(created.key);
     } finally {
       process.env.PRO_CREDENTIAL_KEY = TEST_CRED_KEY;
+    }
+  });
+
+  it("reports null envelope and hasReveal=false for legacy hashed rows with keyEnc IS NULL (reveal 410 case)", async () => {
+    const created = await keysRepo.createApiKey("legacy-no-enc", MACHINE_ID);
+    const db = await driver.getAdapter();
+    db.run(`UPDATE apiKeys SET keyEnc = NULL WHERE id = ?`, [created.id]);
+    expect(await keysRepo.getApiKeyEncById(created.id)).toBeNull();
+    expect((await keysRepo.getApiKeyById(created.id)).hasReveal).toBe(false);
+  });
+
+  it("isRevealKeyConfigured and decryptRevealValue are strictly read-only when env and file key are absent", async () => {
+    const isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-readonly-reveal-"));
+    const prevDir = process.env.DATA_DIR;
+    const prevKey = process.env.PRO_CREDENTIAL_KEY;
+    try {
+      process.env.DATA_DIR = isolatedDir;
+      delete process.env.PRO_CREDENTIAL_KEY;
+      vi.resetModules();
+      const cryptoMod = await import("../../src/lib/atRestCrypto.js");
+      expect(cryptoMod.isRevealKeyConfigured()).toBe(false);
+      const fakeEnv = JSON.stringify({ v: 1, iv: "AAAAAAAAAAAAAAAA", tag: "AAAAAAAAAAAAAAAAAAAAAA==", data: "AAAA" });
+      expect(cryptoMod.decryptRevealValue(fakeEnv)).toBe(fakeEnv);
+      expect(fs.existsSync(path.join(isolatedDir, "credential-key"))).toBe(false);
+    } finally {
+      process.env.DATA_DIR = prevDir;
+      process.env.PRO_CREDENTIAL_KEY = prevKey;
+      fs.rmSync(isolatedDir, { recursive: true, force: true });
+      vi.resetModules();
+      driver = await import("../../src/lib/db/driver.js");
+      keysRepo = await import("../../src/lib/db/repos/apiKeysRepo.js");
     }
   });
 

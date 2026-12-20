@@ -17,10 +17,19 @@ describe("API key visibility guidance source verification", () => {
   });
 
   it("retains the list's reveal and copy controls with fallback for legacy hashed keys", () => {
-    expect(source).toContain("visibleKeys.has(key.id) ? key.key : maskKey(key.key, key.keyMasked)");
-    expect(source).toContain("onClick={() => toggleKeyVisibility(key.id)}");
-    expect(source).toContain("onClick={() => copy(key.key, key.id)}");
+    expect(source).toContain("visibleKeys.has(key.id) ? rawKey : maskKey(rawKey, key.keyMasked)");
+    expect(source).toContain("Boolean(rawKey || key.hasReveal)");
+    expect(source).toContain("/api/keys/${keyObj.id}/reveal");
+    expect(source).toContain("onClick={() => toggleKeyVisibility(key)}");
+    expect(source).toContain("onClick={() => copyKey(key)}");
     expect(source).toContain("Hashed key — regenerate in Edit to view or copy");
+  });
+
+  it("uses shared canReveal for Edit modal guidance and bumps reveal epoch on customKey update", () => {
+    expect(source).toContain("const canReveal = Boolean(rawKey || editTarget.hasReveal);");
+    expect(source).toContain('{canReveal\n                        ? "Regenerate replaces the value immediately');
+    expect(source).toContain("bumpRevealEpoch(editTarget.id);");
+    expect(source).toContain("revealInFlightRef");
   });
 
   it.each(["fa", "id", "km", "pt-BR", "th", "zh-CN"])(

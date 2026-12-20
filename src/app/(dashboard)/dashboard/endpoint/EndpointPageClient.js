@@ -152,6 +152,14 @@ export default function APIPageClient({ machineId }) {
 
   // API key visibility toggle state
   const [visibleKeys, setVisibleKeys] = useState(new Set());
+  const [revealedKeys, setRevealedKeys] = useState({});
+  const revealInFlightRef = useRef(new Map());
+  const revealEpochRef = useRef(new Map());
+  const bumpRevealEpoch = (keyId) => {
+    const next = (revealEpochRef.current.get(keyId) || 0) + 1;
+    revealEpochRef.current.set(keyId, next);
+    revealInFlightRef.current.delete(keyId);
+  };
 
   // Client-side local/remote detection (UI hint only, not a security gate)
   const [isRemoteHost, setIsRemoteHost] = useState(false);
@@ -338,7 +346,14 @@ export default function APIPageClient({ machineId }) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ name: "Default Key" }),
           });
-          if (createRes.ok) existing = await fetchKeys();
+          if (createRes.ok) {
+            const created = await createRes.json().catch(() => null);
+            if (created?.id && created?.key) {
+              bumpRevealEpoch(created.id);
+              setRevealedKeys((prev) => ({ ...prev, [created.id]: created.key }));
+            }
+            existing = await fetchKeys();
+          }
         } catch { /* fall through to empty render */ }
       }
       setKeys(existing);
@@ -769,6 +784,10 @@ export default function APIPageClient({ machineId }) {
             notify.error(`Key created, but these settings failed to apply: ${failedSettings.join(", ")}. Please set them from the key's Edit menu.`);
           }
         }
+        if (data?.id && data?.key) {
+          bumpRevealEpoch(data.id);
+          setRevealedKeys((prev) => ({ ...prev, [data.id]: data.key }));
+        }
         setCreatedKey(data.key);
         setCreatedKeyName(newKeyName);
         setCreatedKeyKind("created");
@@ -837,7 +856,16 @@ export default function APIPageClient({ machineId }) {
       const data = await res.json();
       if (res.ok) {
         if (custom !== "") {
-          setCreatedKey(data.key.key);
+          bumpRevealEpoch(editTarget.id);
+          const updatedPlain = data?.key?.key || custom;
+          setRevealedKeys(prev => ({ ...prev, [editTarget.id]: updatedPlain }));
+          setVisibleKeys(prev => {
+            if (!prev.has(editTarget.id)) return prev;
+            const next = new Set(prev);
+            next.delete(editTarget.id);
+            return next;
+          });
+          setCreatedKey(updatedPlain);
           setCreatedKeyName(data.key?.name || editTarget.name);
           setCreatedKeyKind("updated");
         }
@@ -873,6 +901,23 @@ export default function APIPageClient({ machineId }) {
           });
           const data = await res.json();
           if (res.ok) {
+            bumpRevealEpoch(key.id);
+            if (data?.key?.key) {
+              setRevealedKeys(prev => ({ ...prev, [key.id]: data.key.key }));
+            } else {
+              setRevealedKeys(prev => {
+                if (!(key.id in prev)) return prev;
+                const next = { ...prev };
+                delete next[key.id];
+                return next;
+              });
+            }
+            setVisibleKeys(prev => {
+              if (!prev.has(key.id)) return prev;
+              const next = new Set(prev);
+              next.delete(key.id);
+              return next;
+            });
             setCreatedKey(data.key.key);
             setCreatedKeyName(key.name);
             setCreatedKeyKind("regenerated");
@@ -898,9 +943,16 @@ export default function APIPageClient({ machineId }) {
           const res = await fetch(`/api/keys/${id}`, { method: "DELETE" });
           if (res.ok) {
             setKeys(keys.filter((k) => k.id !== id));
+            bumpRevealEpoch(id);
             setVisibleKeys(prev => {
               const next = new Set(prev);
               next.delete(id);
+              return next;
+            });
+            setRevealedKeys(prev => {
+              if (!(id in prev)) return prev;
+              const next = { ...prev };
+              delete next[id];
               return next;
             });
           }
@@ -1022,11 +1074,71 @@ export default function APIPageClient({ machineId }) {
     return fullKey.slice(0, 6) + "•".repeat(fullKey.length - 10) + fullKey.slice(-4);
   };
 
-  const toggleKeyVisibility = (keyId) => {
+  const revealKey = async (keyObj) => {
+    if (!keyObj?.id) return null;
+    if (keyObj.key) return keyObj.key;
+    if (revealedKeys[keyObj.id]) return revealedKeys[keyObj.id];
+    const inflight = revealInFlightRef.current.get(keyObj.id);
+    if (inflight) return inflight;
+    const epoch = revealEpochRef.current.get(keyObj.id) || 0;
+    const promise = (async () => {
+      try {
+        const res = await fetch(`/api/keys/${keyObj.id}/reveal`, { method: "POST" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.key) {
+          if (res.status === 401) {
+            notify.error("Sign in to the dashboard to reveal or copy hashed API keys.");
+          } else {
+            notify.error(data.error || "Failed to reveal API key");
+          }
+          return null;
+        }
+        if ((revealEpochRef.current.get(keyObj.id) || 0) !== epoch) {
+          return null;
+        }
+        setRevealedKeys(prev => ({ ...prev, [keyObj.id]: data.key }));
+        return data.key;
+      } catch (error) {
+        notify.error(error?.message || "Failed to reveal API key");
+        return null;
+      } finally {
+        if (revealInFlightRef.current.get(keyObj.id) === promise) {
+          revealInFlightRef.current.delete(keyObj.id);
+        }
+      }
+    })();
+    revealInFlightRef.current.set(keyObj.id, promise);
+    return promise;
+  };
+
+  const copyKey = async (keyObj) => {
+    if (!keyObj?.id) return;
+    const cached = keyObj.key || revealedKeys[keyObj.id] || null;
+    if (cached) {
+      const ok = await copy(cached, keyObj.id);
+      if (!ok) notify.error("Copy failed — click Copy again or reveal the key to copy manually.");
+      return;
+    }
+    const raw = await revealKey(keyObj);
+    if (!raw) return;
+    const ok = await copy(raw, keyObj.id);
+    if (!ok) {
+      notify.error("Key loaded — click Copy once more to copy to clipboard.");
+    }
+  };
+
+  const toggleKeyVisibility = async (keyObj) => {
+    const keyId = typeof keyObj === "string" ? keyObj : keyObj?.id;
+    if (!keyId) return;
+    const shouldShow = !visibleKeys.has(keyId);
+    if (shouldShow && typeof keyObj === "object" && !keyObj.key) {
+      const raw = await revealKey(keyObj);
+      if (!raw) return;
+    }
     setVisibleKeys(prev => {
       const next = new Set(prev);
-      if (next.has(keyId)) next.delete(keyId);
-      else next.add(keyId);
+      if (shouldShow) next.add(keyId);
+      else next.delete(keyId);
       return next;
     });
   };
@@ -1443,39 +1555,47 @@ export default function APIPageClient({ machineId }) {
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium">{key.name}</p>
                   <div className="flex items-center gap-2 mt-1 min-w-0 flex-wrap">
-                    <code className="text-xs text-text-muted font-mono break-all min-w-0">
-                      {key.key
-                        ? (visibleKeys.has(key.id) ? key.key : maskKey(key.key, key.keyMasked))
-                        : (key.keyMasked || (key.last4 ? `••••••••${key.last4}` : "••••••••"))}
-                    </code>
-                    {key.key ? (
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => toggleKeyVisibility(key.id)}
-                          className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
-                          title={visibleKeys.has(key.id) ? "Hide key" : "Show key"}
-                        >
-                          <span className="material-symbols-outlined text-[14px]">
-                            {visibleKeys.has(key.id) ? "visibility_off" : "visibility"}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => copy(key.key, key.id)}
-                          className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
-                          title={copied === key.id ? "Copied!" : "Copy API key"}
-                        >
-                          <span className="material-symbols-outlined text-[14px]">
-                            {copied === key.id ? "check" : "content_copy"}
-                          </span>
-                        </button>
-                      </div>
-                    ) : (
-                      <span className="text-[11px] text-amber-600 dark:text-amber-400">
-                        Hashed key — regenerate in Edit to view or copy
-                      </span>
-                    )}
+                    {(() => {
+                      const rawKey = key.key || revealedKeys[key.id] || null;
+                      const canReveal = Boolean(rawKey || key.hasReveal);
+                      return (
+                        <>
+                          <code className="text-xs text-text-muted font-mono break-all min-w-0">
+                            {rawKey
+                              ? (visibleKeys.has(key.id) ? rawKey : maskKey(rawKey, key.keyMasked))
+                              : (key.keyMasked || (key.last4 ? `••••••••${key.last4}` : "••••••••"))}
+                          </code>
+                          {canReveal ? (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => toggleKeyVisibility(key)}
+                                className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
+                                title={visibleKeys.has(key.id) ? "Hide key" : "Show key"}
+                              >
+                                <span className="material-symbols-outlined text-[14px]">
+                                  {visibleKeys.has(key.id) ? "visibility_off" : "visibility"}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => copyKey(key)}
+                                className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
+                                title={copied === key.id ? "Copied!" : "Copy API key"}
+                              >
+                                <span className="material-symbols-outlined text-[14px]">
+                                  {copied === key.id ? "check" : "content_copy"}
+                                </span>
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                              Hashed key — regenerate in Edit to view or copy
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                   <p className="text-xs text-text-muted mt-1">
                     Created {new Date(key.createdAt).toLocaleDateString()}
@@ -1801,47 +1921,55 @@ export default function APIPageClient({ machineId }) {
             )}
             <div>
               <span className="text-sm text-text-main">Key value</span>
-              <div className="mt-2 flex items-center gap-2 min-w-0 flex-wrap">
-                <code className="text-xs text-text-muted font-mono break-all min-w-0">
-                  {editTarget.key
-                    ? (visibleKeys.has(editTarget.id) ? editTarget.key : maskKey(editTarget.key, editTarget.keyMasked))
-                    : (editTarget.keyMasked || (editTarget.last4 ? `••••••••${editTarget.last4}` : "••••••••"))}
-                </code>
-                <div className="flex items-center gap-1 shrink-0">
-                  {editTarget.key && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => toggleKeyVisibility(editTarget.id)}
-                        className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
-                        title={visibleKeys.has(editTarget.id) ? "Hide key" : "Show key"}
-                      >
-                        <span className="material-symbols-outlined text-[14px]">
-                          {visibleKeys.has(editTarget.id) ? "visibility_off" : "visibility"}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => copy(editTarget.key, editTarget.id)}
-                        className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
-                        title={copied === editTarget.id ? "Copied!" : "Copy API key"}
-                      >
-                        <span className="material-symbols-outlined text-[14px]">
-                          {copied === editTarget.id ? "check" : "content_copy"}
-                        </span>
-                      </button>
-                    </>
-                  )}
-                  <Button size="sm" variant="outline" icon="refresh" onClick={() => handleRegenerateKey(editTarget)}>
-                    Regenerate
-                  </Button>
-                </div>
-              </div>
-              <span className="mt-1 block text-[11px] text-text-muted">
-                {editTarget.key
-                  ? "Regenerate replaces the value immediately (old value dies at once) and shows the new value for copying."
-                  : "This legacy key is one-way hashed and cannot be viewed or copied. Click Regenerate or Set Custom Key below to replace it with a viewable key."}
-              </span>
+              {(() => {
+                const rawKey = editTarget.key || revealedKeys[editTarget.id] || null;
+                const canReveal = Boolean(rawKey || editTarget.hasReveal);
+                return (
+                  <>
+                    <div className="mt-2 flex items-center gap-2 min-w-0 flex-wrap">
+                      <code className="text-xs text-text-muted font-mono break-all min-w-0">
+                        {rawKey
+                          ? (visibleKeys.has(editTarget.id) ? rawKey : maskKey(rawKey, editTarget.keyMasked))
+                          : (editTarget.keyMasked || (editTarget.last4 ? `••••••••${editTarget.last4}` : "••••••••"))}
+                      </code>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {canReveal && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => toggleKeyVisibility(editTarget)}
+                              className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
+                              title={visibleKeys.has(editTarget.id) ? "Hide key" : "Show key"}
+                            >
+                              <span className="material-symbols-outlined text-[14px]">
+                                {visibleKeys.has(editTarget.id) ? "visibility_off" : "visibility"}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => copyKey(editTarget)}
+                              className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
+                              title={copied === editTarget.id ? "Copied!" : "Copy API key"}
+                            >
+                              <span className="material-symbols-outlined text-[14px]">
+                                {copied === editTarget.id ? "check" : "content_copy"}
+                              </span>
+                            </button>
+                          </>
+                        )}
+                        <Button size="sm" variant="outline" icon="refresh" onClick={() => handleRegenerateKey(editTarget)}>
+                          Regenerate
+                        </Button>
+                      </div>
+                    </div>
+                    <span className="mt-1 block text-[11px] text-text-muted">
+                      {canReveal
+                        ? "Regenerate replaces the value immediately (old value dies at once) and shows the new value for copying."
+                        : "This legacy key is one-way hashed and cannot be viewed or copied. Click Regenerate or Set Custom Key below to replace it with a viewable key."}
+                    </span>
+                  </>
+                );
+              })()}
             </div>
             <div>
               <Input
