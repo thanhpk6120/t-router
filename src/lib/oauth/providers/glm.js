@@ -70,11 +70,31 @@ const glm = {
       headers: { Authorization: `Bearer ${pollToken}` },
     });
     if (!response.ok) {
+      // Upstream answers HTTP 400 {code:3004,msg:"invalid_flow"} when the
+      // 5-minute flow expired or was superseded — surface that as an
+      // expired token so the modal restarts the flow instead of showing a
+      // raw HTTP error.
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch {}
+      if (payload?.msg === "invalid_flow" || payload?.code === 3004) {
+        return {
+          ok: true,
+          data: {
+            error: "expired_token",
+            error_description:
+              "Login flow expired — Z.ai flows last 5 minutes. A fresh login tab was opened; finish signing in there.",
+          },
+        };
+      }
       return {
         ok: true,
         data: {
           error: "access_denied",
-          error_description: `ZCode poll failed (HTTP ${response.status})`,
+          error_description: payload?.msg
+            ? `ZCode poll failed: ${payload.msg}`
+            : `ZCode poll failed (HTTP ${response.status})`,
         },
       };
     }
@@ -128,7 +148,7 @@ const glm = {
     }
 
     // ready.accessToken is the Z.AI OAuth token — derive the coding-plan API key
-    const { planApiKey, businessToken } = await resolveCodingPlanApiKey(config, zaiAccessToken);
+    const { planApiKey, businessToken } = await resolveCodingPlanApiKey(config, zaiAccessToken, data.token);
 
     return {
       ok: true,
@@ -165,7 +185,7 @@ const glm = {
 // Business JWT → coding-plan API key ("apiKey.secretKey"). Mirrors ZCode CLI
 // coding-plan-api-key.ts: getCustomerInfo → default org/project → api_keys
 // list/create("zcode-api-key") → copy → secretKey.
-async function resolveCodingPlanApiKey(config, zaiAccessToken) {
+async function resolveCodingPlanApiKey(config, zaiAccessToken, zcodeJwt) {
   const businessToken = await exchangeBusinessToken(config, zaiAccessToken);
   const authHeaders = {
     Authorization: `Bearer ${businessToken}`,
@@ -205,18 +225,91 @@ async function resolveCodingPlanApiKey(config, zaiAccessToken) {
   if (!apiKey) {
     throw new Error("Z.ai api_keys response is missing apiKey");
   }
-
-  const secret = await fetchBusinessJson(
-    `${listUrl}/copy/${encodeURIComponent(apiKey)}`,
-    { headers: authHeaders },
-    "api key copy"
-  );
-  const secretKey = secret?.secretKey?.trim();
-  if (!secretKey) {
-    throw new Error("Z.ai api key copy response is missing secretKey");
+  // Already a full "id.secret" key — nothing to derive.
+  if (apiKey.includes(".")) {
+    return { planApiKey: apiKey, businessToken };
   }
 
-  return { planApiKey: `${apiKey}.${secretKey}`, businessToken };
+  // List entries mask the secret (*****abcd); a fresh create response may
+  // carry the real one. Only trust an inline secret that upstream accepts.
+  const inlineSecret = [keyEntry?.secretKey, keyEntry?.apiKeySecret, keyEntry?.secret]
+    .find((value) => typeof value === "string" && value.trim() && !value.includes("*"))
+    ?.trim();
+  if (inlineSecret && (await isPlanKeyAccepted(config, `${apiKey}.${inlineSecret}`))) {
+    console.log(`[glm-oauth] plan key via inline secret (len ${inlineSecret.length})`);
+    return { planApiKey: `${apiKey}.${inlineSecret}`, businessToken };
+  }
+
+  // Copy endpoint shape has drifted upstream (live accounts have answered
+  // 接口不存在 "interface does not exist" for the documented GET path), so
+  // try the known variants in order and keep the first that yields a secret.
+  const encodedKey = encodeURIComponent(apiKey);
+  const attempts = [
+    ["copy-get", `${listUrl}/copy/${encodedKey}`, { headers: authHeaders }],
+    ["copy-post", `${listUrl}/copy/${encodedKey}`, { method: "POST", headers: authHeaders, body: "{}" }],
+    ["copy-alt", `${listUrl}/${encodedKey}/copy`, { headers: authHeaders }],
+    ["copy-query", `${listUrl}/copy?apiKey=${encodedKey}`, { headers: authHeaders }],
+    ["copy-nov1", `${config.apiBaseUrl}/api/biz/organization/${location.organizationId}/projects/${location.projectId}/api_keys/copy/${encodedKey}`, { headers: authHeaders }],
+    ["copy-bigmodel", `https://open.bigmodel.cn/api/biz/v1/organization/${location.organizationId}/projects/${location.projectId}/api_keys/copy/${encodedKey}`, { headers: authHeaders }],
+    ["copy-flat", `${config.apiBaseUrl}/api/biz/v1/api_keys/copy/${encodedKey}`, { headers: authHeaders }],
+  ];
+  let lastError = null;
+  for (const [label, url, options] of attempts) {
+    try {
+      const secret = await fetchBusinessJson(url, options, "api key copy");
+      const secretKey = [secret?.secretKey, secret?.apiKeySecret, secret?.secret]
+        .find((value) => typeof value === "string" && value.trim())
+        ?.trim();
+      if (secretKey && (await isPlanKeyAccepted(config, `${apiKey}.${secretKey}`))) {
+        console.log(`[glm-oauth] plan key via ${label} (secret len ${secretKey.length})`);
+        return { planApiKey: `${apiKey}.${secretKey}`, businessToken };
+      }
+      if (secretKey) {
+        console.log(`[glm-oauth] ${label} secret rejected upstream, trying next variant`);
+        lastError = new Error("Z.ai derived plan key was rejected upstream (401)");
+        continue;
+      }
+      lastError = new Error("Z.ai api key copy response is missing secretKey");
+    } catch (err) {
+      console.log(`[glm-oauth] ${label} failed: ${err.message}`);
+      lastError = err;
+    }
+  }
+  // Copy endpoint absent for this account: mint a fresh key instead —
+  // the create response may carry the real secret inline.
+  try {
+    const fresh = await fetchBusinessJson(
+      listUrl,
+      {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ name: `9router-pro-${Date.now()}` }),
+      },
+      "api key create fresh"
+    );
+    const freshId = fresh?.apiKey?.trim();
+    const freshSecret = [fresh?.secretKey, fresh?.apiKeySecret, fresh?.secret]
+      .find((value) => typeof value === "string" && value.trim() && !value.includes("*"))
+      ?.trim();
+    console.log(
+      `[glm-oauth] fresh key fields: id=${freshId ? freshId.length : 0} secret=${freshSecret ? freshSecret.length : 0}`
+    );
+    if (freshId && freshSecret && (await isPlanKeyAccepted(config, `${freshId}.${freshSecret}`))) {
+      console.log("[glm-oauth] plan key via fresh create inline secret");
+      return { planApiKey: `${freshId}.${freshSecret}`, businessToken };
+    }
+  } catch (err) {
+    console.log(`[glm-oauth] fresh create failed: ${err.message}`);
+  }
+
+  // Start Plan accounts have no copyable coding-plan key; the ZCode JWT
+  // itself is the credential the app sends as x-api-key (ExtremeRouter
+  // zcode service). Use it when upstream accepts it.
+  if (zcodeJwt && (await isPlanKeyAccepted(config, zcodeJwt))) {
+    console.log("[glm-oauth] plan key via zcode JWT credential");
+    return { planApiKey: zcodeJwt, businessToken };
+  }
+  throw lastError || new Error("Z.ai api key copy failed");
 }
 
 // POST {businessLoginUrl} {"token": <zai oauth token>} → { data: { access_token } }
@@ -252,7 +345,7 @@ async function fetchBusinessJson(url, options, label) {
     throw new Error(`Z.ai ${label} response is not valid JSON`);
   }
   if (!isSuccessCode(payload?.code) || payload?.success === false) {
-    throw new Error(payload?.msg || `Z.ai ${label} returned business error ${payload?.code}`);
+    throw new Error(`Z.ai ${label} failed: ${payload?.msg || `business error ${payload?.code}`}`);
   }
   return payload?.data ?? payload ?? null;
 }
@@ -276,10 +369,13 @@ function pickOrgAndProject(customerInfo) {
   if (!personalOrgs.length) return null;
 
   const org =
+    personalOrgs.find(({ organization }) => organization?.isDefault) ||
     personalOrgs.find(({ organization }) => isDefaultName(organization.organizationName)) ||
     personalOrgs[0];
   const project =
-    org.projects.find((item) => isDefaultName(item?.projectName)) || org.projects[0];
+    org.projects.find((item) => item?.isDefault) ||
+    org.projects.find((item) => isDefaultName(item?.projectName)) ||
+    org.projects[0];
   if (!org.organization?.organizationId || !project?.projectId) return null;
   return { organizationId: org.organization.organizationId, projectId: project.projectId };
 }
@@ -303,3 +399,27 @@ function relativeSeconds(expiresAt) {
 }
 
 export default glm;
+
+// A derived secret can look right and still be rejected (masked inline
+// secret, drifted copy endpoint). Prove the assembled key against the
+// coding endpoint before saving it; 429 still proves the key is accepted.
+async function isPlanKeyAccepted(config, planApiKey) {
+  try {
+    const res = await fetch(`${config.apiBaseUrl}/api/anthropic/v1/messages`, {
+      method: "POST",
+      headers: {
+        "x-api-key": planApiKey,
+        "anthropic-version": "2023-06-01",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "glm-4.7",
+        max_tokens: 1,
+        messages: [{ role: "user", content: "test" }],
+      }),
+    });
+    return res.status !== 401 && res.status !== 403;
+  } catch {
+    return false;
+  }
+}

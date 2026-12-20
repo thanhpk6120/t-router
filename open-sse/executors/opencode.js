@@ -6,8 +6,8 @@ import { getThinkingLevels } from "../providers/thinkingLevels.js";
 import { injectReasoningContent } from "../utils/reasoningContentInjector.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 import { isMuseSparkModel } from "../providers/models/helpers.js";
-import { parseOpencodeRateLimitReset } from "../utils/opencodeResetTime.js";
 import { applyFingerprintTools } from "../utils/opencodeFingerprint.js";
+import { parseOpencodeRateLimitReset } from "../utils/opencodeResetTime.js";
 import { opencodeTlsFetch } from "../services/opencodeTlsClient.js";
 import { ANTHROPIC_API_VERSION } from "../providers/shared.js";
 import {
@@ -17,18 +17,24 @@ import {
   coerceResponsesOutput,
 } from "../translator/formats/responsesApi.js";
 
-// Shape as of the 2.2.x CLI (reverse-engineered 2026-11-03 via mitmproxy):
-// "opencode/<channel>/<version>/<client>" with x-opencode-client,
-// x-opencode-project, and the session-affinity header pair. The executor
-// must keep mirroring whatever the current CLI sends: a stale UA or missing
-// affinity header is how the free tier tells a relay apart from the real
-// client (upstream #5107, D-BUG-1).
-const OPENCODE_UA = "opencode/latest/2.2.5/cli";
+// Shape as of the v2 CLI (upstream decolua/9router master v0.5.112 pins
+// 2.0.26; Pro pins the newer stable 2.2.5): "opencode/<channel>/<version>/cli"
+// with x-opencode-session + x-opencode-session-id + x-session-affinity +
+// x-session-id. The v1 form ("opencode/<version> ai-sdk/... runtime/bun/...",
+// x-opencode-request) is retired — upstream rejects x-opencode-request with
+// 403, and v1 no longer serves free models. Paths stay the catalog-advertised
+// Pro paths (/inference/openai/v1/...) until a fresh-IP probe decides the
+// endpoint question; only the wire identity changes here.
+export const OPENCODE_UA = "opencode/latest/2.2.5/cli";
 const OPENCODE_CLIENT = "cli";
 const MAX_SESSION_LENGTH = 256;
 const MAX_TOOL_NAME_LEN = 128;
 const SESSION_HEADER = "x-opencode-session";
 const SESSION_FIELD = "_opencodeSession";
+// Overload-retry ceiling: an overloaded 429 backs off 800ms → 1600 → 3200,
+// capped here. Quota 429s (a reset time is present) are never retried.
+const OPENCODE_OVERLOAD_MAX_DELAY_MS = 4000;
+const OPENCODE_OVERLOAD_MESSAGE_RE = /overload/i;
 export const OPENCODE_SESSION_RE = /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/;
 const BASE62_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
@@ -51,18 +57,13 @@ async function classifyRejection(response) {
   const status = response?.status;
   if (status !== 429 && status !== 403) return null;
   if (status === 403) return "session";
-  let bodyText;
   try {
     // The body is the response stream; clone it so a non-retryable 429 is still
     // delivered intact to the caller.
-    bodyText = await response.clone().text();
+    return OPENCODE_OVERLOAD_RE.test(await response.clone().text()) ? "overload" : "session";
   } catch {
     return "session";
   }
-  // A reset time means the quota window is spent: retrying burns the window
-  // and grows the reset delay, so it is never an overload retry.
-  if (parseOpencodeRateLimitReset(response, bodyText)) return "session";
-  return OPENCODE_OVERLOAD_RE.test(bodyText) ? "overload" : "session";
 }
 
 function sleep(ms, signal) {
@@ -450,6 +451,36 @@ export class OpenCodeExecutor extends BaseExecutor {
     return super.parseError(response, bodyText);
   }
 
+  // Hook called by BaseExecutor.tryRetry: classify a 429 before retrying.
+  // Quota 429s (a reset time is present) are NEVER retried — retrying
+  // burns the quota window and grows the reset delay. Only a 429 whose
+  // message says "overloaded" and carries no reset is a transient
+  // capacity blip: retry it with exponential backoff (registry base
+  // 800ms, doubling, capped at 4000ms, up to 8 attempts). Any other 429
+  // is vetoed (current behavior). Non-429 statuses defer to the
+  // configured delay (return null).
+  async computeRetryDelay(response, attempt, delayMs) {
+    if (!response || response.status !== 429) return null;
+    let bodyText = "";
+    try {
+      bodyText = await response.clone().text();
+    } catch {
+      return false;
+    }
+    // Quota window: never retry.
+    if (parseOpencodeRateLimitReset(response, bodyText)) return false;
+    let message = "";
+    try {
+      const json = bodyText ? JSON.parse(bodyText) : null;
+      message = json?.error?.message || json?.message || "";
+    } catch {
+      message = bodyText;
+    }
+    if (!OPENCODE_OVERLOAD_MESSAGE_RE.test(String(message))) return false;
+    const base = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 800;
+    return Math.min(base * 2 ** (attempt - 1), OPENCODE_OVERLOAD_MAX_DELAY_MS);
+  }
+
   prepareRequestCredentials({ body, credentials, providerSessionId, clientTool } = {}) {
     const sourceCredentials = credentials || {};
     const session = resolveOpencodeSession(body, sourceCredentials, providerSessionId, clientTool);
@@ -503,24 +534,24 @@ export class OpenCodeExecutor extends BaseExecutor {
   // The free gate keys on the TLS ClientHello, so a native Node fetch is refused
   // no matter how faithful the body is. Route through the impersonating client
   // and keep proxy handling on the existing path (proxyAwareFetch delegates to
-  // `directFetch` when no proxy is configured). This fixes the
-  // transport-identity gate only — the free tier's quota window on the
-  // egress IP is unchanged, and no session is rotated to dodge it.
-  // Pro divergence from upstream: upstream's opencodeTlsFetch throws when
-  // wreq-js is missing despite its fail-open comment. Wrap it so a missing
-  // runtime really does fall back to native fetch instead of hard-failing
-  // the free lane.
+  // `directFetch` when no proxy is configured, and passes the resolved proxy
+  // URL through when one is). Fail-open: without wreq-js the request still goes
+  // out on native fetch instead of erroring here.
   async execute(args) {
     const credentials = this.prepareRequestCredentials(args);
+    // Pro divergence: opencodeTlsFetch throws when wreq-js is missing despite its
+    // fail-open comment. On the direct path, fall back to native fetch so a missing
+    // runtime does not hard-fail the free lane; with a proxy selected, rethrow instead
+    // of silently bypassing the proxy on a direct connection.
     const directFetch = async (url, options, proxyUrl) => {
       try {
         return await opencodeTlsFetch(url, {
           method: options.method,
           headers: options.headers,
           body: options.body,
-        }, { signal: options.signal, proxyUrl: proxyUrl || options.proxyUrl || options._proxyUrl || options.proxy });
+        }, { signal: options.signal, proxyUrl });
       } catch (err) {
-        if (err?.name !== "OpencodeTlsUnavailableError") throw err;
+        if (proxyUrl || err?.name !== "OpencodeTlsUnavailableError") throw err;
         return fetch(url, options);
       }
     };
@@ -559,7 +590,9 @@ export class OpenCodeExecutor extends BaseExecutor {
     }
   }
 
-  // Free tier endpoints matching OpenCode 1.19+ CLI:
+  // Free tier endpoints (paths kept intentionally — see the UA comment at
+  // the top: only the wire identity moved to v2; the endpoint-path question
+  // is decided by a fresh-IP probe, not by this port):
   // OpenAI chat format routes to /inference/openai/v1/chat/completions,
   // Anthropic messages format routes to /inference/anthropic/v1/messages.
   buildUrl(model) {
@@ -579,10 +612,10 @@ export class OpenCodeExecutor extends BaseExecutor {
 
     const session = credentials?.[SESSION_FIELD] || this.prepareRequestCredentials({ credentials })[SESSION_FIELD];
 
-    // Mirrors the current CLI (OpenCode 2.2.5). The official client sends the
-    // session-affinity header pair alongside x-opencode-session / session-id,
-    // and omits x-opencode-request (which was only present on 1.19.x and now
-    // flags the request as a relay, returning 403).
+    // Mirrors the v2 CLI. Upstream needs x-opencode-session-id next to
+    // x-opencode-session, plus the x-session-affinity / x-session-id pair,
+    // and rejects any x-opencode-request (v1 only) with 403 — so it is
+    // never sent here.
     const headers = {
       "Content-Type": "application/json",
       "Authorization": "Bearer public",

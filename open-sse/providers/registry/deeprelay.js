@@ -6,8 +6,6 @@
 //   POST https://api.deeprelay.ai/v1/responses         → 200 (Bearer)
 // Bare ids (`deepseek-v4.1-flash`) are accepted on every lane and echoed back as
 // `deeprelay/deepseek-v4.1-flash`, so the seed uses bare ids and passthrough forwards the rest.
-// The live catalogue is also fetched via modelsFetcher (?modality=chat); any other id
-// is accepted via passthroughModels.
 //
 // Not to be confused with deeprelayapi.cloud: a different new-api deployment with `sk-dr*` keys.
 // A `deeprelay_*` key there returns 401 new_api_error "Invalid token", which is exactly how the
@@ -21,7 +19,7 @@ export default {
   id: "deeprelay",
   priority: 124,
   alias: "deeprelay",
-  aliases: ["dr", "relay"],
+  aliases: ["dr", "deep-relay", "relay"],
   uiAlias: "dr",
   display: {
     name: "DeepRelay",
@@ -46,6 +44,8 @@ export default {
     // history (/v1/usage?bucket=day) is fetched best-effort by the handler itself.
     usage: {
       url: "https://api.deeprelay.ai/v1/billing/balance",
+      subscriptionUrl: "https://api.deeprelay.ai/v1/billing/subscription",
+      balanceUrl: "https://api.deeprelay.ai/v1/billing/balance",
     },
     retry: {
       429: 2,
@@ -59,28 +59,27 @@ export default {
     { format: "openai-responses", baseUrl: "https://api.deeprelay.ai/v1/responses", auth: { combined: true, header: "Authorization", scheme: "bearer" } },
   ],
   models: [
-    // Chat-capable ids from the live key-scoped catalogue (2026-11-11),
-    // plus the newer slugs seen in the pro.32 seed (2026-12-02).
+    // Chat-capable ids from the live key-scoped catalogue (2026-11-11).
     { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
     { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro" },
-    { id: "deepseek-v4.1-flash-1017-fast", name: "DeepSeek V4.1 Flash 1017 Fast" },
     { id: "kimi-k3.1-pro", name: "Kimi K3.1 Pro" },
     { id: "kimi-k3", name: "Kimi K3" },
     { id: "glm-5.3", name: "GLM 5.3" },
     { id: "glm-5.3-flash", name: "GLM 5.3 Flash" },
     { id: "glm-5.2", name: "GLM 5.2" },
-    { id: "glm-5.4", name: "GLM 5.4" },
     { id: "qwen3.8-max", name: "Qwen 3.8 Max" },
     { id: "qwen3.8-flash", name: "Qwen 3.8 Flash" },
     { id: "qwen3.7-max", name: "Qwen 3.7 Max" },
     { id: "qwen3.7-plus", name: "Qwen 3.7 Plus" },
     { id: "qwen3.6-plus", name: "Qwen 3.6 Plus" },
     { id: "qwen3.5-9b", name: "Qwen 3.5 9B" },
-    { id: "qwen4-max", name: "Qwen4 Max" },
     { id: "minimax-m3.1-flash", name: "MiniMax M3.1 Flash" },
     { id: "muse-spark-open-816b-a42b", name: "Muse Spark Open 816B-A42B" },
     { id: "muse-glimmer-30b", name: "Muse Glimmer 30B" },
     { id: "gpt-oss-120b", name: "GPT-OSS 120B" },
+    { id: "deepseek-v4.1-flash-1017-fast", name: "DeepSeek V4.1 Flash 1017 Fast" },
+    { id: "qwen4-max", name: "Qwen4 Max" },
+    { id: "glm-5.4", name: "GLM 5.4" },
   ],
   modelsFetcher: { url: "https://api.deeprelay.ai/v1/models?modality=chat", type: "openai" },
   passthroughModels: true,

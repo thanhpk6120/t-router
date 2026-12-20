@@ -192,17 +192,11 @@ function convertClaudeMessage(msg, opts = {}) {
     for (const block of msg.content) {
       switch (block.type) {
         case CLAUDE_BLOCK.TEXT:
-          // Carry the client's cache_control through: the downstream
-          // filterToOpenAIFormat preserves it only for providers that opt
-          // in via preserveCacheControl (e.g. alicode/DashScope) and strips
-          // it for everyone else. collapseTextParts keeps marked parts as
-          // an array — a string could not hold the marker.
-          parts.push({
-            type: OPENAI_BLOCK.TEXT,
-            text: block.text,
-            ...(opts.preserveCacheControl && block.cache_control ? { cache_control: { ...block.cache_control } } : {}),
+          parts.push({ type: OPENAI_BLOCK.TEXT, text: block.text,
+            ...(opts.preserveCacheControl && block.cache_control ? { cache_control: block.cache_control } : {}),
           });
           break;
+
 
         case CLAUDE_BLOCK.THINKING:
           // Caller-sent thinking (e.g. Claude Code history) used to fall

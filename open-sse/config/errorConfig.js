@@ -41,7 +41,7 @@ export const TRANSIENT_COOLDOWN_MS = 30 * 1000;
 // Hard cap for provider-reported rate limit cooldown (e.g. codex resets_at can be 5-6h)
 export const MAX_RATE_LIMIT_COOLDOWN_MS = 30 * 60 * 1000;
 
-// Balanced selection (T Router): how many least-recently-used candidates
+// Balanced selection (9Router Pro): how many least-recently-used candidates
 // the picker randomizes over. Big enough to smooth bursts, small enough to
 // keep the fleet's rest gradient steep.
 export const BALANCED_WINDOW_SIZE = 32;
@@ -136,6 +136,12 @@ export const SMALL_FLEET_RESCUE_MAX_WAIT_MS = 45 * 1000;
 const COOLDOWN = {
   long: 2 * 60 * 1000,
   short: 5 * 1000,
+  // Billing exhaustion (402) is account-wide and does not self-heal within
+  // minutes; holding the key in rotation for only the 2-minute long cooldown
+  // meant the router kept re-picking exhausted accounts. Lock it out for a
+  // full day instead. A successful call (credit restored) still clears the
+  // state immediately via clearAccountError.
+  billing: 24 * 60 * 60 * 1000,
 };
 
 /**
@@ -153,11 +159,27 @@ export const ERROR_RULES = [
   // Intl gateway blocks affect the account/IP, so let the connection back off.
   { provider: "codebuddy-intl", text: "request illegal", backoff: true },
   { provider: "codebuddy-intl", text: "conversation id missing", backoff: true },
+  // NVIDIA NIM returns 400 with "degraded" when specific model cluster is unhealthy.
+  // Lock only the degraded model (modelScoped: true) without locking the API key.
+  { provider: "nvidia", text: "degraded", cooldownMs: 15 * 60 * 1000, modelScoped: true },
   { text: "no credentials",           cooldownMs: COOLDOWN.long },
   { text: "request not allowed",      cooldownMs: COOLDOWN.short },
   { text: "improperly formed request", cooldownMs: COOLDOWN.long },
   { text: "rate limit",               backoff: true },
   { text: "too many requests",        backoff: true },
+  // Groq reports a per-minute token quota (TPM) as HTTP 413 with its own
+  // `rate_limit_exceeded` code in the body (#5981). Without these rules the 413
+  // fell through to the request-scoped branch: no model lock, no backoff, so the
+  // fallback strategy retried the same groq member first on every new request
+  // for the whole quota window. The provider's own classification is authoritative.
+  { text: "rate_limit_exceeded",      backoff: true },
+  { text: "tokens per minute",        backoff: true },
+  { text: "requests per minute",      backoff: true },
+  // Canonical Gemini/OpenAI quota wording (#5982) — "quota exceeded" never
+  // matches "You exceeded your current quota", so a quota error surfacing
+  // through the all-accounts-locked 503 envelope only got the generic
+  // transient cooldown instead of rate-limit backoff.
+  { text: "exceeded your current quota", backoff: true },
   { text: "quota exceeded",           backoff: true },
   { text: "insufficient credit",      backoff: true },
   { text: "credit balance is too low", backoff: true },
@@ -166,7 +188,13 @@ export const ERROR_RULES = [
 
   // --- Status-based rules (fallback when text doesn't match) ---
   { status: 401, cooldownMs: COOLDOWN.long },
-  { status: 402, cooldownMs: COOLDOWN.long },
+  // GitHub is the exception to the billing hold-out: a generic GitHub 402 is
+  // per-model monthly usage, and the same account may still serve other
+  // models (github-monthly-usage-lock.test.js). Only GitHub's monthly-
+  // exhaustion text (handled in markAccountUnavailable via githubResetAtMs)
+  // locks the whole account until the next UTC month.
+  { provider: "github", status: 402, cooldownMs: COOLDOWN.long },
+  { status: 402, cooldownMs: COOLDOWN.billing },
   { status: 403, cooldownMs: COOLDOWN.long },
   { status: 404, cooldownMs: COOLDOWN.long },
   { status: 429, backoff: true },
@@ -175,7 +203,7 @@ export const ERROR_RULES = [
 // Backward compat: COOLDOWN_MS object (used by index.js re-export)
 export const COOLDOWN_MS = {
   unauthorized: COOLDOWN.long,
-  paymentRequired: COOLDOWN.long,
+  paymentRequired: COOLDOWN.billing,
   notFound: COOLDOWN.long,
   transient: TRANSIENT_COOLDOWN_MS,
   requestNotAllowed: COOLDOWN.short,

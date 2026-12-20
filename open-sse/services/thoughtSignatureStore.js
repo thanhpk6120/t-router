@@ -19,7 +19,7 @@ export function signatureFamily(model) {
   const m = typeof model === "string" ? model.toLowerCase() : "";
   if (!m) return null;
   if (m.includes("claude")) return "claude";
-  if (m.includes("gemini") || m.includes("argon")) return "gemini";
+  if (m.includes("gemini")) return "gemini";
   return m;
 }
 

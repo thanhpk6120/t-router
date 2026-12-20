@@ -1,5 +1,5 @@
 import { getAdapter } from "../driver.js";
-import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
+import { isPlainObject, parseJsonObject, stringifyJson } from "../helpers/jsonCol.js";
 
 const DEFAULT_MITM_ROUTER_BASE = "http://localhost:20126";
 const DEFAULT_HEADROOM_URL = process.env.HEADROOM_URL || "http://localhost:8787";
@@ -81,9 +81,9 @@ const DEFAULT_SETTINGS = {
   cavemanLevel: "full",
   ponytailEnabled: false,
   ponytailLevel: "full",
-  // User-authored system prompt, injected independently of the built-in savers.
   customPromptEnabled: false,
   customPrompt: "",
+  customPromptConfig: null,
   // REA allow: replace built-in security-policy paragraphs with REA guidance.
   reaAllowEnabled: false,
   // REA (Ori Token Saver): strip built-in security-policy paragraphs from
@@ -106,12 +106,25 @@ const DEFAULT_SETTINGS = {
 async function readRaw() {
   const db = await getAdapter();
   const row = db.get(`SELECT data FROM settings WHERE id = 1`);
-  return row ? parseJson(row.data, {}) : {};
+  return row ? parseJsonObject(row.data) : {};
 }
 
 // Merge raw settings with defaults; backward-compat for missing keys
 export function mergeWithDefaults(raw) {
-  const merged = { ...DEFAULT_SETTINGS, ...(raw || {}) };
+  const merged = { ...DEFAULT_SETTINGS, ...(isPlainObject(raw) ? raw : {}) };
+  // Legacy rows may hold a known key with the wrong type (object key as
+  // string/array/null, boolean as string, ...). Consumers read these
+  // unconditionally, so fall back to the default instead of propagating
+  // a shape that crashes a dashboard page. Unknown keys pass through.
+  for (const [key, defVal] of Object.entries(DEFAULT_SETTINGS)) {
+    if (defVal === null || merged[key] === undefined) continue;
+    const ok = Array.isArray(defVal)
+      ? Array.isArray(merged[key])
+      : isPlainObject(defVal)
+        ? isPlainObject(merged[key])
+        : typeof merged[key] === typeof defVal;
+    if (!ok) merged[key] = structuredClone(defVal);
+  }
   for (const [key, defVal] of Object.entries(DEFAULT_SETTINGS)) {
     if (merged[key] === undefined) {
       if (
@@ -138,7 +151,19 @@ export function mergeWithDefaults(raw) {
   if (merged.requireLogin === undefined || merged.requireLogin === null) {
     merged.requireLogin = true;
   }
+  const config = merged.customPromptConfig;
+  if (!Array.isArray(config?.presets)) {
+    merged.customPromptConfig = legacyPromptConfig(merged.customPrompt);
+  } else {
+    merged.customPrompt = config.presets.find(p => p?.name === config.active)?.system ?? "";
+  }
   return merged;
+}
+
+function legacyPromptConfig(system) {
+  if (typeof system !== "string" || !system) return { active: "", presets: [] };
+  const name = "Default";
+  return { active: name, presets: [{ name, system, pairs: [] }] };
 }
 
 // Short settings cache (same 3s tolerance as the inject snapshot): one chat
@@ -184,8 +209,40 @@ export async function updateSettings(updates) {
   let next;
   db.transaction(function () {
     const row = db.get(`SELECT data FROM settings WHERE id = 1`);
-    const current = row ? parseJson(row.data, {}) : {};
+    const current = row ? parseJsonObject(row.data) : {};
     next = { ...current, ...updates };
+    // Legacy clients edit only the active preset's system text, never its pairs.
+    if (typeof updates.customPrompt === "string" && !updates.customPromptConfig) {
+      const config = current.customPromptConfig;
+      const presets = Array.isArray(config?.presets) ? config.presets : [];
+      const activeIdx = presets.findIndex(p => p?.name === config?.active);
+      if (activeIdx >= 0) {
+        next.customPromptConfig = {
+          ...config,
+          presets: presets.map((p, idx) => (idx === activeIdx ? { ...p, system: updates.customPrompt } : p)),
+        };
+      } else if (presets.length > 0) {
+        const defIdx = presets.findIndex(p => p?.name === "Default");
+        if (defIdx >= 0) {
+          next.customPromptConfig = {
+            ...config,
+            active: updates.customPrompt ? "Default" : (config?.active || ""),
+            presets: presets.map((p, idx) => (idx === defIdx ? { ...p, system: updates.customPrompt } : p)),
+          };
+        } else if (updates.customPrompt) {
+          next.customPromptConfig = {
+            ...config,
+            active: "Default",
+            presets: [...presets, { name: "Default", system: updates.customPrompt, pairs: [] }],
+          };
+        } else {
+          next.customPromptConfig = config;
+        }
+      } else {
+        next.customPromptConfig = legacyPromptConfig(updates.customPrompt);
+      }
+    }
+    if (Array.isArray(next.customPromptConfig?.presets)) delete next.customPrompt;
     db.run(
       `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
       [stringifyJson(next)],

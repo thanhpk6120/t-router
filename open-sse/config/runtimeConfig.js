@@ -32,7 +32,6 @@ export const MEMORY_CONFIG = {
 };
 
 // Parse a positive integer env override, falling back to a default.
-// Parse a positive integer env override, falling back to a default.
 function envMs(name, def) {
   const raw = process.env[name];
   if (raw == null || raw === "") return def;
@@ -65,6 +64,9 @@ export const SEARXNG_URL = envUrl("SEARXNG_URL", "http://localhost:8888/search")
 // slow reasoning models aren't aborted mid-stream. Env: STREAM_STALL_TIMEOUT_MS.
 export const STREAM_STALL_TIMEOUT_MS = envMs("STREAM_STALL_TIMEOUT_MS", 360 * 1000);
 
+// Idle deadline for Responses SSE buffered into a non-streaming reply.
+export const RESPONSES_JSON_IDLE_TIMEOUT_MS = envMs("RESPONSES_JSON_IDLE_TIMEOUT_MS", 120 * 1000);
+
 // Time-to-first-token timeout (prompt prefill). Env: STREAM_FIRST_CHUNK_TIMEOUT_MS.
 export const STREAM_FIRST_CHUNK_TIMEOUT_MS = envMs("STREAM_FIRST_CHUNK_TIMEOUT_MS", 200 * 1000);
 
@@ -85,6 +87,12 @@ export const EMPTY_PEEK_DEADLINE_MS = envMs("EMPTY_PEEK_DEADLINE_MS", 45 * 1000)
 // 0 disables the timer; an invalid value falls back to the default.
 export const COMBO_FIRST_RESPONSE_TIMEOUT_MS = envMsAllowZero("COMBO_FIRST_RESPONSE_TIMEOUT_MS", 60 * 1000);
 
+// Non-streaming combo attempt budget: a non-final member that has not
+// answered within this window is abandoned for the next member instead of
+// stalling the whole combo on a hung upstream (the last member keeps the
+// full total-request budget). Env: COMBO_ATTEMPT_TIMEOUT_MS. 0 disables.
+export const COMBO_ATTEMPT_TIMEOUT_MS = envMsAllowZero("COMBO_ATTEMPT_TIMEOUT_MS", 45 * 1000);
+
 // First-response grace: after a combo member stalls past its fetch budget,
 // exclude it from this combo for this long, then let it rejoin on its own.
 // Stops a slow member from burning the full timeout on every request
@@ -96,35 +104,10 @@ export const COMBO_FIRST_RESPONSE_GRACE_MS = envMsAllowZero("COMBO_FIRST_RESPONS
 // Fetch connect timeout: abort if upstream doesn't return response headers within this duration
 export const FETCH_CONNECT_TIMEOUT_MS = envMs("FETCH_CONNECT_TIMEOUT_MS", 60 * 1000);
 
-// Total request deadline (headers + body, streaming and non-streaming).
-// Generous on purpose: slow reasoning models legitimately stream for many
-// minutes, so this must stay well above any real generation — it exists to
-// bound hung requests, not to cut long ones short. Distinct from the stall
-// timer (which resets on every upstream byte) and the connect timeout
-// (headers only). Env: TOTAL_REQUEST_TIMEOUT_MS.
-export const TOTAL_REQUEST_TIMEOUT_MS = envMs("TOTAL_REQUEST_TIMEOUT_MS", 30 * 60 * 1000);
-
 // Per-provider TTFT timeout ladder (docs/resilience/per-provider-timeout-ladder.md).
-// The ladder replaces the single FETCH_CONNECT_TIMEOUT_MS wait with a sequence of
-// shorter waits against the SAME account/URL: each rung that expires is retried
-// immediately with the next rung. It bounds headers only — never a flowing stream.
-//
-// Hard cap per rung. Equal to FETCH_CONNECT_TIMEOUT_MS on purpose: a rung longer
-// than COMBO_FIRST_RESPONSE_TIMEOUT_MS (also 60s) would be aborted by the combo's
-// own member budget before the ladder could climb, so the setting would silently
-// do nothing. Env: TTFT_TIMEOUT_MAX_MS.
 export const TTFT_TIMEOUT_MAX_MS = envMs("TTFT_TIMEOUT_MAX_MS", 60 * 1000);
-
-// Hard cap on rung count. 6 rungs x 60s worst case = 360s pre-stream, which sits
-// under STREAM_STALL_TIMEOUT_MS and far under TOTAL_REQUEST_TIMEOUT_MS.
 export const TTFT_LADDER_MAX_LEN = 6;
-
-// Pause between ladder attempts. Deliberately not a UI field: a new socket is
-// opened each time, so a long pause only adds latency. Env: TTFT_RETRY_DELAY_MS.
 export const TTFT_RETRY_DELAY_MS = envMsAllowZero("TTFT_RETRY_DELAY_MS", 250);
-
-// Gemini native TTS fetch timeout: abort if Google does not return response headers in time.
-export const GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS = envMs("GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS", 45 * 1000);
 
 // MiniMax Code gateways can delay headers until generation has finished.
 export const MINIMAX_CODE_RESPONSE_HEADERS_TIMEOUT_MS = envMs(
@@ -138,6 +121,9 @@ export const MINIMAX_CODE_RESPONSE_HEADERS_TIMEOUT_MS = envMs(
 export const DEFAULT_KEEPALIVE_TIMEOUT_MS = 4 * 1000;
 export const FRESH_RETRY_KEEPALIVE_TIMEOUT_MS = 1;
 export const FETCH_KEEPALIVE_TIMEOUT_MS = envMs("FETCH_KEEPALIVE_TIMEOUT_MS", DEFAULT_KEEPALIVE_TIMEOUT_MS);
+
+// Idle TTL for the Claude Code TLS transport pool (api.anthropic.com). Env: CLAUDE_TLS_POOL_IDLE_TIMEOUT_MS.
+export const CLAUDE_TLS_POOL_IDLE_TIMEOUT_MS = envMs("CLAUDE_TLS_POOL_IDLE_TIMEOUT_MS", 90 * 1000);
 
 export function resolveKeepAliveTimeouts() {
   const timeout = envMs("FETCH_KEEPALIVE_TIMEOUT_MS", DEFAULT_KEEPALIVE_TIMEOUT_MS);
@@ -176,6 +162,17 @@ export const STALE_SOCKET_ERROR_SUBSTRINGS = [
   "other side closed",
   "socket hang up",
 ];
+
+// Total request deadline (headers + body, streaming and non-streaming).
+// Generous on purpose: slow reasoning models legitimately stream for many
+// minutes, so this must stay well above any real generation — it exists to
+// bound hung requests, not to cut long ones short. Distinct from the stall
+// timer (which resets on every upstream byte) and the connect timeout
+// (headers only). Env: TOTAL_REQUEST_TIMEOUT_MS.
+export const TOTAL_REQUEST_TIMEOUT_MS = envMs("TOTAL_REQUEST_TIMEOUT_MS", 30 * 60 * 1000);
+
+// Gemini native TTS fetch timeout: abort if Google does not return response headers in time.
+export const GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS = envMs("GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS", 45 * 1000);
 
 // Default token limits
 export const DEFAULT_MAX_TOKENS = 64000;

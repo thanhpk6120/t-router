@@ -105,9 +105,7 @@ export function augmentModelsWithCapacityAdapter(models, requiredCapabilities, s
   if (hard.length === 0 || !Array.isArray(models) || models.length === 0) return models;
   if (models.some((m) => modelSatisfies(m, hard, resolveBacking))) return models;
 
-  const pool = getCapacityAdapterModels(settings).filter(
-    (m) => !models.includes(m) && modelSatisfies(m, hard, resolveBacking)
-  );
+  const pool = getCapacityAdapterModels(settings).filter((m) => !models.includes(m) && modelSatisfies(m, hard, resolveBacking));
   if (pool.length === 0) return models;
   return [...pool, ...models];
 }

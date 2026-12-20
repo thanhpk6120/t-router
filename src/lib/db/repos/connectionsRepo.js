@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { getAdapter } from "../driver.js";
-import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
+import { isPlainObject, parseJsonObject, stringifyJson } from "../helpers/jsonCol.js";
 import { encryptSensitiveFields, decryptSensitiveFields } from "@/lib/atRestCrypto.js";
 import { invalidateModelsListCache } from "../../../sse/services/modelsListCache.js";
 
@@ -52,7 +52,12 @@ function resetHealthStateOnActivation(existing, patch) {
 
 function rowToConn(row) {
   if (!row) return null;
-  const extra = decryptSensitiveFields(parseJson(row.data, {}));
+  const extra = decryptSensitiveFields(parseJsonObject(row.data));
+  // A legacy row may carry providerSpecificData as a string/array/null;
+  // downstream code reads fields off it unconditionally.
+  if ("providerSpecificData" in extra && !isPlainObject(extra.providerSpecificData)) {
+    extra.providerSpecificData = {};
+  }
   return {
     ...extra,
     id: row.id,
@@ -172,7 +177,7 @@ export async function getProviderConnectionStats() {
   const nowMs = Date.now();
   const stats = {};
   for (const row of rows) {
-    const extra = parseJson(row.data, {});
+    const extra = parseJsonObject(row.data);
     const key = `${row.provider}|${row.authType}`;
     const s = (stats[key] ||= {
       provider: row.provider, authType: row.authType,
@@ -298,8 +303,8 @@ export async function bulkAssignProxyPool(provider, poolIds) {
   const now = new Date().toISOString();
   db.transaction(() => {
     rows.forEach((row, i) => {
-      const data = parseJson(row.data, {});
-      const spec = { ...(data.providerSpecificData || {}) };
+      const data = parseJsonObject(row.data);
+      const spec = { ...(isPlainObject(data.providerSpecificData) ? data.providerSpecificData : {}) };
       spec.proxyPoolId = poolIds && poolIds.length ? poolIds[i % poolIds.length] : null;
       data.providerSpecificData = spec;
       db.run(
@@ -332,9 +337,9 @@ export async function getProviderConnectionProxyBindings() {
   const db = await getAdapter();
   const rows = db.all(
     `SELECT provider,
-            json_extract(data, '$.providerSpecificData.proxyPoolId') AS pid,
-            json_extract(data, '$.providerSpecificData.connectionProxyEnabled') AS legacyEnabled,
-            json_extract(data, '$.providerSpecificData.connectionProxyUrl') AS legacyUrl,
+            CASE WHEN json_valid(data) THEN json_extract(data, '$.providerSpecificData.proxyPoolId') END AS pid,
+            CASE WHEN json_valid(data) THEN json_extract(data, '$.providerSpecificData.connectionProxyEnabled') END AS legacyEnabled,
+            CASE WHEN json_valid(data) THEN json_extract(data, '$.providerSpecificData.connectionProxyUrl') END AS legacyUrl,
             COUNT(*) AS n
        FROM providerConnections
       WHERE isActive = 1
@@ -370,7 +375,9 @@ export async function getProviderConnectionProxyBindings() {
 export async function getBoundProxyPoolIds() {
   const db = await getAdapter();
   const rows = db.all(
-    `SELECT DISTINCT json_extract(data, '$.providerSpecificData.proxyPoolId') AS pid FROM providerConnections WHERE json_extract(data, '$.providerSpecificData.proxyPoolId') IS NOT NULL`,
+    // json_valid guard: json_extract throws "malformed JSON" on a corrupt
+    // legacy row, which used to 500 bulk/delete-failed pool actions.
+    `SELECT DISTINCT json_extract(data, '$.providerSpecificData.proxyPoolId') AS pid FROM providerConnections WHERE json_valid(data) AND json_extract(data, '$.providerSpecificData.proxyPoolId') IS NOT NULL`,
   );
   return rows.map((r) => r.pid).filter(Boolean);
 }

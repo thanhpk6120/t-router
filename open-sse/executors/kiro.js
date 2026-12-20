@@ -7,12 +7,11 @@ import {
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
 import { BaseExecutor } from "./base.js";
 import { PROVIDERS } from "../config/providers.js";
-import { resolveAwsRegion } from "../../src/lib/oauth/constants/oauth.js";
 import {
   KIRO_CODEWHISPERER_TARGET,
   KIRO_ENDPOINT_FALLBACK_STATUSES,
-  KIRO_RUNTIME_REGIONS,
   resolveDefaultProfileArn,
+  KIRO_RUNTIME_REGIONS,
   resolveKiroModel,
 } from "../config/kiroConstants.js";
 import { buildKiroIdentityHeaders } from "../shared/kiroIdentity.js";
@@ -327,12 +326,13 @@ export class KiroExecutor extends BaseExecutor {
     // reject foreign tokens with 401/403, which DO fall through, so trying
     // q/codewhisperer first is safe for every auth method (CLIRO parity).
 
-    const requestedRegion = resolveAwsRegion(credentials?.providerSpecificData?.region);
+    // Only a covered region reaches the hostname that receives the bearer token.
+    const requestedRegion = (credentials?.providerSpecificData?.region || "us-east-1").trim();
     const regionalize = (u) => {
-      if (!u.includes("amazonaws.com") || requestedRegion === "us-east-1") return u;
+      if (!u.includes("amazonaws.com")) return u;
       const service = u.match(/\/\/([a-z]+)\.[a-z0-9-]+\.amazonaws\.com/)?.[1];
       const covered = KIRO_SERVICE_REGIONS[service];
-      if (covered && !covered.has(requestedRegion)) return u;
+      if (!covered || !covered.has(requestedRegion)) return u;
       return u.replace(/([a-z]+)\.[a-z0-9-]+\.amazonaws\.com/, `$1.${requestedRegion}.amazonaws.com`);
     };
 

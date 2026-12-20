@@ -9,7 +9,7 @@
 // never shown (it would be useless as a display value and must not leak
 // into UI state, logs, or copy buffers).
 export function maskApiKey(key) {
-  if (!key || typeof key !== "string") return null;
+  if (!key || typeof key !== "string" || !key.trim()) return null;
   const t = key.trim();
   if (t.startsWith("sha256:")) {
     const parts = t.slice("sha256:".length).split(":");
@@ -41,7 +41,7 @@ export function last4OfApiKey(key) {
 export function toMaskedApiKeyRecord(record) {
   if (!record || typeof record !== "object") return record;
   const { key, ...rest } = record;
-  return { ...rest, keyMasked: maskApiKey(key), last4: last4OfApiKey(key) };
+  return { ...rest, keyMasked: maskApiKey(key) || "********", last4: last4OfApiKey(key) };
 }
 
 /**
@@ -57,7 +57,7 @@ export function toDashboardApiKeyRecord(record) {
   return {
     ...rest,
     key: hashed ? null : (key || null),
-    keyMasked: maskApiKey(key),
+    keyMasked: maskApiKey(key) || "********",
     last4: last4OfApiKey(key),
     ...(hashed ? { isHashed: true } : {}),
   };

@@ -54,7 +54,7 @@ const WINDOW_NAMES = [
 ];
 
 const MISSING_CONTROL_KEY_MESSAGE =
-  "OpenDesign Go: control key not configured. Paste the Control Key (vela_ctrl_...) into the OpenDesign provider settings; the runtime key sk-amr cannot read quota.";
+  "OpenDesign Go: control key not configured. Add the Control Key (vela_ctrl_...) from the quota card, or reconnect the provider with OpenDesign Sign-in; the runtime key sk-amr cannot read quota.";
 
 function authHeaders(controlKey, workspaceId) {
   const headers = {
@@ -246,8 +246,13 @@ function describeFailure(label, error) {
  *   providerSpecificData, proxyOptions }
  */
 export async function getOpenDesignUsage(ctx = {}) {
+  // Legacy Pro call shape: a bare control key string, or a ctx whose apiKey
+  // already is the vela_ctrl_ key. The ori ctx shape (control key in
+  // providerSpecificData) stays authoritative when present.
+  if (typeof ctx === "string") ctx = { providerSpecificData: { opendesignControlKey: ctx } };
   const providerSpecificData = ctx.providerSpecificData || {};
-  const controlKey = providerSpecificData.opendesignControlKey;
+  const controlKey = providerSpecificData.opendesignControlKey
+    || (typeof ctx.apiKey === "string" && ctx.apiKey.startsWith("vela_ctrl_") ? ctx.apiKey : null);
 
   if (!controlKey || typeof controlKey !== "string" || !controlKey.trim()) {
     // Deliberately explicit: users almost always paste the sk-amr key here
@@ -320,4 +325,38 @@ export async function getOpenDesignUsage(ctx = {}) {
   } catch (error) {
     return { plan: PLAN, message: `OpenDesign error: ${error.message}` };
   }
+}
+
+// Pro helper exports (credit math), kept for existing importers/tests.
+// parseCredits above is the same exact BigInt parser under the ori name.
+export const parseCredit = parseCredits;
+
+export function creditPercent(used, limit) {
+  const u = parseCredits(used);
+  const l = parseCredits(limit);
+  if (u === null || l === null || l <= 0n) return null;
+  return Number((u * 1000n) / l) / 10;
+}
+
+export function formatCredits(value) {
+  const n = parseCredits(value);
+  if (n === null) return String(value ?? "");
+  if (n < 10000n) return n.toString();
+  if (n < 1000000n) return `${(Number(n) / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return `${(Number(n) / 1000000).toFixed(1).replace(/\.0$/, "")}M`;
+}
+
+export function windowName(seconds) {
+  const sec = toFiniteNumber(seconds, 0);
+  if (sec <= 0) return "Allowance";
+  const HOUR = 3600;
+  const DAY = 24 * HOUR;
+  const WEEK = 7 * DAY;
+  if (sec % WEEK === 0) {
+    const days = (sec / WEEK) * 7;
+    return `${days} day${days === 1 ? "" : "s"}`;
+  }
+  if (sec % DAY === 0) return `${sec / DAY} day${sec / DAY === 1 ? "" : "s"}`;
+  if (sec % HOUR === 0) return `${sec / HOUR} hour${sec / HOUR === 1 ? "" : "s"}`;
+  return `${Math.round(sec / 60)} minute${Math.round(sec / 60) === 1 ? "" : "s"}`;
 }

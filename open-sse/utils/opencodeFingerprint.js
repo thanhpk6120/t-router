@@ -16,6 +16,11 @@
  *   headers, UA or session shape; both halves together pass.
  *
  * Transport is a third gate and lives in services/opencodeTlsClient.js.
+ *
+ * Pro divergence, kept deliberately: the old "Do not call the ... tools; they
+ * are placeholders" system-prompt note is a no-op here (upstream keeps a
+ * claude-aware variant), because that exact phrasing is a relay telltale
+ * upstream content filtering flags with 429 FreeUsageLimitError.
  */
 import os from "node:os";
 import path from "node:path";
@@ -392,9 +397,7 @@ export function applyFingerprintTools(body, flat, { claude = false } = {}) {
   const appended = appendMissingFingerprintTools(body.tools, flat);
   retargetToolChoice(body, map);
   aliasHistoryToolCalls(body, map);
-  // noteUnavailableTools is a deliberate no-op — see its comment. Kept as a call
-  // site so re-enabling it stays a one-line change.
-  if (appended.length) noteUnavailableTools();
+  if (appended.length) noteUnavailableTools(body, flat, appended, claude);
 
   // The `<env>` marker is required on every free-lane request, with or without tools.
   applyEnvFingerprint(body, flat, { claude });

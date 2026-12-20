@@ -103,6 +103,11 @@ export const MODEL_PRICING = {
   "gpt-6.1-terra":                { input: 1.00,  output: 5.00,  cached: 0.05,  reasoning: 5.00,   cache_creation: 1.25  },
   "gpt-6-sol":                    { input: 2.00,  output: 10.00, cached: 0.20,  reasoning: 10.00,  cache_creation: 2.50  },
   "gpt-6-luna":                   { input: 0.10,  output: 0.50,  cached: 0.01,  reasoning: 0.50,   cache_creation: 0.125 },
+  // GPT-6.2 / 6.3 (developers.openai.com/api/docs/pricing, checked 2026-12-12): Standard rates, with the
+  // long-context tier above 272K input tokens.
+  "gpt-6.3-astra":                { input: 8.00,  output: 40.00, cached: 0.40,  reasoning: 40.00,  cache_creation: 10.00, long_context: { threshold: 272000, input: 16.00, output: 60.00, cached: 0.80, reasoning: 60.00, cache_creation: 20.00 } },
+  "gpt-6.2-astra":                { input: 8.00,  output: 40.00, cached: 0.40,  reasoning: 40.00,  cache_creation: 10.00, long_context: { threshold: 272000, input: 16.00, output: 60.00, cached: 0.80, reasoning: 60.00, cache_creation: 20.00 } },
+  "gpt-6.2-sol":                  { input: 2.00,  output: 10.00, cached: 0.10,  reasoning: 10.00,  cache_creation: 2.50,  long_context: { threshold: 272000, input: 4.00,  output: 15.00, cached: 0.20, reasoning: 15.00, cache_creation: 5.00 } },
   "o1":                           { input: 15.00, output: 60.00, cached: 7.50,  reasoning: 90.00,  cache_creation: 15.00 },
   "o1-mini":                      { input: 3.00,  output: 12.00, cached: 1.50,  reasoning: 18.00,  cache_creation: 3.00  },
 
@@ -141,6 +146,7 @@ export const MODEL_PRICING = {
   // === Kimi ===
   // Official platform.kimi.ai: cache-hit / cache-miss / output per 1M tokens
   "kimi-k3":                      { input: 3.00,  output: 15.00, cached: 0.30,  reasoning: 15.00,  cache_creation: 3.00  },
+  "kimi-k3.1-pro":                { input: 2.00,  output: 10.00, cached: 0.20,  reasoning: 10.00,  cache_creation: 2.00  },
   "k3":                           { input: 3.00,  output: 15.00, cached: 0.30,  reasoning: 15.00,  cache_creation: 3.00  },
   "kimi-k3.1-pro":                { input: 2.00,  output: 10.00, cached: 0.20,  reasoning: 10.00,  cache_creation: 2.00  },
   "kimi-k2.7-code":               { input: 0.95,  output: 4.00,  cached: 0.19,  reasoning: 4.00,   cache_creation: 0.95  },
@@ -206,7 +212,13 @@ export const MODEL_PRICING = {
  * Only include entries where price DIFFERS from MODEL_PRICING.
  * Keyed by provider alias (cc, cx, gc, gh, ...) or provider id (openai, anthropic, ...).
  */
+const minimaxApiPricing = {
+  "MiniMax-M4": { input: 0.80, output: 3.10, cached: 0.05, reasoning: 3.10 },
+};
+
 export const PROVIDER_PRICING = {
+  minimax: minimaxApiPricing,
+  "minimax-cn": minimaxApiPricing,
   // GitHub Copilot (gh) — explicit override, matches canonical gpt-5.3-codex rate
   gh: {
     "gpt-5.3-codex": { input: 1.75, output: 14.00, cached: 0.175, reasoning: 14.00, cache_creation: 1.75 },
@@ -234,24 +246,14 @@ export const PROVIDER_PRICING = {
   //     2026-12-01, then $0.240 — the entry below uses the promo rate and
   //     must be re-checked after that date.
   "cloudflare-ai": {
-    "@cf/meta/llama-3.2-1b-instruct": { input: 0.027, output: 0.201 },
-    "@cf/meta/llama-3.2-3b-instruct": { input: 0.051, output: 0.335 },
     "@cf/meta/llama-3.1-8b-instruct-fp8-fast": { input: 0.045, output: 0.384 },
-    "@cf/meta/llama-3.1-8b-instruct-fp8": { input: 0.152, output: 0.287 },
     "@cf/mistralai/mistral-small-3.1-24b-instruct": { input: 0.351, output: 0.555 },
     "@cf/meta/llama-3.1-70b-instruct-fp8-fast": { input: 0.293, output: 2.253 },
     "@cf/meta/llama-3.3-70b-instruct-fp8-fast": { input: 0.293, output: 2.253 },
-    "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b": { input: 0.497, output: 4.881 },
-    "@cf/deepseek-ai/deepseek-v4-flash-0731": { input: 0.440, output: 1.320, cached: 0.014 },
-    "@cf/deepseek-ai/deepseek-v4-pro-0813": { input: 1.320, output: 3.960, cached: 0.044 },
     "@cf/deepseek-ai/deepseek-v4.1-flash-1017": { input: 0.300, output: 1.200, cached: 0.006 },
-    "@cf/moonshotai/kimi-k2.6": { input: 0.950, output: 4.000, cached: 0.160 },
-    "@cf/moonshotai/kimi-k2.7-code": { input: 0.950, output: 4.000, cached: 0.190 },
     "@cf/zai-org/glm-4.7-flash": { input: 0.060, output: 0.400 },
-    "@cf/qwen/qwq-32b": { input: 0.660, output: 1.000 },
     "@cf/qwen/qwen2.5-coder-32b-instruct": { input: 0.660, output: 1.000 },
     "@cf/qwen/qwen3.8-27b": { input: 0.450, output: 3.200 },
-    "@cf/qwen/qwen3-30b-a3b-fp8": { input: 0.051, output: 0.335 },
     "@cf/openai/gpt-oss-120b": { input: 0.350, output: 0.750 },
     "@cf/openai/gpt-oss-20b": { input: 0.200, output: 0.300 },
     "@cf/meta/llama-4-scout-17b-16e-instruct": { input: 0.270, output: 0.850 },
@@ -259,10 +261,7 @@ export const PROVIDER_PRICING = {
     "@cf/meta/llama-guard-3-8b": { input: 0.484, output: 0.030 },
     "@cf/google/gemma-4-26b-a4b-it": { input: 0.100, output: 0.300 },
     "@cf/aisingapore/gemma-sea-lion-v4-27b-it": { input: 0.351, output: 0.555 },
-    "@cf/nvidia/nemotron-3-120b-a12b": { input: 0.500, output: 1.500 },
-    "@cf/zai-org/glm-5.2": { input: 1.400, output: 4.400, cached: 0.260 },
     "@cf/zai-org/glm-5.3": { input: 1.400, output: 4.400, cached: 0.260 },
-    "@cf/zai-org/glm-5.3-flash": { input: 0.150, output: 0.500, cached: 0.030 },
     "@cf/ibm-granite/granite-4.0-h-micro": { input: 0.017, output: 0.112 },
     "@cf/thinkingmachines/inkling-2-small": { input: 0.300, output: 1.000, cached: 0.100 },
     "@cf/daily-co/phonellm-mini-alpha-2": { input: 0.060, output: 0.240 },
@@ -422,7 +421,6 @@ export const PATTERN_PRICING = [
   // Gemini 4 Hydrogen: flat $1.50 / $7.50 across the 1M window. Implicit caching only (95% off
   // input → $0.075); there are no explicit cache writes, so cache_creation bills as plain input.
   { pattern: "gemini-4-hydrogen*", pricing: { input: 1.50, output: 7.50, cached: 0.075, reasoning: 7.50, cache_creation: 1.50 } },
-  { pattern: "gemini-4-*",      pricing: { input: 2.00,  output: 10.00, cached: 0.10,  reasoning: 10.00,  cache_creation: 0.1875 } },
   { pattern: "gemini-3-*",      pricing: { input: 0.50,  output: 3.00,  cached: 0.03,  reasoning: 4.50,   cache_creation: 0.50  } },
   { pattern: "gemini-2.5-*",    pricing: { input: 0.30,  output: 2.50,  cached: 0.03,  reasoning: 3.75,   cache_creation: 0.30  } },
   { pattern: "gemini-4-*",      pricing: { input: 2.00,  output: 10.00, cached: 0.10,  reasoning: 10.00,  cache_creation: 2.00 } },

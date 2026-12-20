@@ -262,7 +262,7 @@ function getContentBlocksFromMessage(msg, toolNameMap = new Map()) {
     source?.cache_control ? { ...block, cache_control: { ...source.cache_control } } : block;
 
   if (msg.role === ROLE.TOOL) {
-    blocks.push(buildToolResultBlock(msg.tool_call_id, convertToolResultContent(msg.content), msg));
+    blocks.push(withCache(buildToolResultBlock(msg.tool_call_id, convertToolResultContent(msg.content), msg), msg));
   } else if (msg.role === ROLE.USER) {
     if (typeof msg.content === "string") {
       if (msg.content) {
@@ -273,7 +273,7 @@ function getContentBlocksFromMessage(msg, toolNameMap = new Map()) {
         if (part.type === OPENAI_BLOCK.TEXT && part.text) {
           blocks.push(withCache({ type: CLAUDE_BLOCK.TEXT, text: part.text }, part));
         } else if (part.type === CLAUDE_BLOCK.TOOL_RESULT) {
-          blocks.push(buildToolResultBlock(part.tool_use_id, part.content, part));
+          blocks.push(withCache(buildToolResultBlock(part.tool_use_id, part.content, part), part));
         } else if (part.type === OPENAI_BLOCK.IMAGE_URL) {
           const url = part.image_url.url;
           const parsed = parseDataUri(url);

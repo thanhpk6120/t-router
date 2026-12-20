@@ -14,8 +14,11 @@ export default {
   priority: 118,
   alias: "opendesign-go",
   aliases: [
-    "odg",
     "opendesign",
+    "odg",
+    "od",
+    "open-design",
+    "open-design-go",
   ],
   uiAlias: "odg",
   display: {
@@ -26,7 +29,7 @@ export default {
     textIcon: "OD",
     website: "https://go.open-design.ai",
     notice: {
-      text: "OpenDesign Go subscription (Go: $8 first month, then $10/mo). One key reaches DeepSeek, GLM, Kimi, MiMo, Qwen, GPT, Claude, Gemini and Grok over the OpenAI, Anthropic and Responses wires.",
+      text: "OpenDesign Go subscription (Go: $8 first month, then $10/mo). Paste your API key to reach DeepSeek, GLM, Kimi, MiMo, Qwen, GPT, Claude, Gemini and Grok over the OpenAI, Anthropic and Responses wires.",
       apiKeyUrl: "https://open-design.ai/cloud/api-keys",
     },
   },
@@ -42,6 +45,15 @@ export default {
       combined: true,
       header: "Authorization",
       scheme: "bearer",
+    },
+    quirks: {
+      // The chat lane streams thinking under the OpenRouter-style alias
+      // `delta.reasoning` (verified live 2026-12-09 on deepseek-v4.1-flash:
+      // 9 reasoning chunks, 0 reasoning_content), while /v1/responses returns
+      // native reasoning items. Without the lift, passthrough OpenAI clients see
+      // no thinking block on the chat lane. Additive and a no-op when the
+      // upstream already sends reasoning_content.
+      reasoningAliasFields: true,
     },
     // Time-to-headers grows with prompt size: measured 2s (empty), 7s (150 KB), 11–37s
     // (800 KB / 262 tools), and 20–55s TTFT on live ~400k-token cached sessions. The global
@@ -106,6 +118,7 @@ export default {
     { id: "grok-4.7", name: "Grok 4.7" },
     { id: "grok-4.6", name: "Grok 4.6" },
     { id: "grok-4.5", name: "Grok 4.5" },
+    { id: "deepseek-v4.1-flash-eco", name: "DeepSeek V4.1 Flash Eco" },
   ],
   passthroughModels: true,
 };

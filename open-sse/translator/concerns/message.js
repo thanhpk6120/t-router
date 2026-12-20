@@ -6,17 +6,20 @@ export function stripAnthropicBillingHeader(text) {
   return text.replace(/^x-anthropic-billing-header:[^\n]*(?:\r?\n)?/i, "");
 }
 
-// Collapse an OpenAI content-part array: a text-only array becomes a plain string,
-// otherwise the array is returned as-is. Cache-aware targets retain marked blocks.
-// The rule mirrors formats/openai.js filterToOpenAIFormat: all-text and no
-// surviving cache_control => join with "\n". The single-part case is the same
-// rule with nothing to join, so it still returns parts[0].text unchanged.
-// Text-only-in-multiple-blocks used to stay an array, which strict targets
-// (ollama gpt-oss:*, /alpha/generate) rejected — they only take string content.
+// Collapse an OpenAI content-part array: when every part is text, join them
+// into a plain string (string content is accepted by every OpenAI-compatible
+// endpoint; array content is rejected by some strict ones). Otherwise the
+// array is returned as-is so image/tool parts survive. A part carrying
+// cache_control must never collapse when the target preserves it
+// (opts.preserveCacheControl): string content cannot carry the marker, so
+// joining would silently drop the client's prompt-caching breakpoint.
+// Callers that do not opt in keep the marker-carrying parts uncollapsed too,
+// exactly as before — the downstream filter strips markers it cannot use.
 export function collapseTextParts(parts, opts = {}) {
-  if (!Array.isArray(parts) || parts.length === 0) return parts;
-  const allText = parts.every((p) => p && p.type === OPENAI_BLOCK.TEXT);
-  const keepCache = !!opts.preserveCacheControl && parts.some((p) => p?.cache_control);
-  if (!allText || keepCache) return parts;
-  return parts.map((p) => p.text || "").join("\n");
+  if (parts.length === 0) return parts;
+  if (parts.some((p) => p?.cache_control)) return parts;
+  if (parts.every((p) => p.type === OPENAI_BLOCK.TEXT)) {
+    return parts.map((p) => p.text || "").join("\n");
+  }
+  return parts;
 }

@@ -22,6 +22,9 @@ export function toProviderConnectionResponse(connection) {
   if (safe.connectionProxyUrl) {
     safe.connectionProxyUrl = maskProxyUrl(safe.connectionProxyUrl);
   }
+  if (typeof connection.providerSpecificData !== "object" || Array.isArray(connection.providerSpecificData)) {
+    return { ...safe, providerSpecificData: {} };
+  }
 
   if (safe.providerSpecificData && typeof safe.providerSpecificData === "object") {
     const { sessionToken, copilotToken, mimoPassToken, storageState, clientSecret: psClientSecret, opendesignControlKey, ...restSpecific } = safe.providerSpecificData;

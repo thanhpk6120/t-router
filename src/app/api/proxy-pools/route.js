@@ -125,7 +125,7 @@ export async function GET(request) {
       return new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0);
     });
     if (search) {
-      proxyPools = proxyPools.filter((pool) => (pool.name || "").toLowerCase().includes(search));
+      proxyPools = proxyPools.filter((pool) => String(pool.name ?? "").toLowerCase().includes(search));
     }
     if (status === "active" || status === "enabled") {
       proxyPools = proxyPools.filter((pool) => pool.isActive === true);

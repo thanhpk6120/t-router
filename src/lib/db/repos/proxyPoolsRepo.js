@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { getAdapter } from "../driver.js";
-import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
+import { isPlainObject, parseJsonObject, stringifyJson } from "../helpers/jsonCol.js";
 import { encryptValue, decryptValue } from "../../atRestCrypto.js";
 
 // Proxy-pool credentials (the user:password embedded in proxyUrl) are
@@ -104,7 +104,7 @@ function ensureDirectPool(db) {
 
 function rowToPool(row) {
   if (!row) return null;
-  const extra = parseJson(row.data, {});
+  const extra = parseJsonObject(row.data);
   if (typeof extra.proxyUrl === "string") extra.proxyUrl = decryptProxyUrl(extra.proxyUrl);
   return {
     ...extra,
@@ -271,11 +271,11 @@ export async function deleteAllProxyPools() {
   const now = new Date().toISOString();
   db.transaction(() => {
     const bound = db.all(
-      `SELECT id, data FROM providerConnections WHERE json_extract(data, '$.providerSpecificData.proxyPoolId') IS NOT NULL`
+      `SELECT id, data FROM providerConnections WHERE json_valid(data) AND json_extract(data, '$.providerSpecificData.proxyPoolId') IS NOT NULL`
     );
     for (const row of bound) {
-      const data = parseJson(row.data, {});
-      const spec = { ...(data.providerSpecificData || {}) };
+      const data = parseJsonObject(row.data);
+      const spec = { ...(isPlainObject(data.providerSpecificData) ? data.providerSpecificData : {}) };
       spec.proxyPoolId = null;
       data.providerSpecificData = spec;
       db.run(

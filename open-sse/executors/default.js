@@ -11,6 +11,34 @@ import { injectReasoningContent } from "../utils/reasoningContentInjector.js";
 import { stripUnsupportedParams } from "../translator/concerns/paramSupport.js";
 import { extractClaudeSessionIdFromUserId, finalizeClaudeRequest, applyClaudeRequestHeaders, isOfficialAnthropicBase, needsClaudeIdentity, ensureClaudeAccountIdentity } from "../utils/claudeCloaking.js";
 import { wantsGeminiLongDecode, withGeminiLongDecode } from "../utils/geminiLongDecode.js";
+import { claudeTlsFetch, isClaudeTlsReady, isClaudeTlsCertError, disableClaudeTls } from "../services/claudeTlsClient.js";
+
+// wreq-js drives the proxy tunnel itself, so proxyAwareFetch hands it the resolved proxy URL.
+// A cert failure (TLS-inspecting proxy/antivirus) replays once on the native path, which owns the insecure fallback.
+async function claudeNativeFallback(url, options, proxyUrl) {
+  const { directFetch, proxyAwareDirectFetch, _proxyUrl, proxyUrl: _p, ...nativeOptions } = options;
+  const mod = await import("../utils/proxyFetch.js");
+  if (typeof mod.fetchWithTlsFallback === "function") {
+    return mod.fetchWithTlsFallback(url, nativeOptions, proxyUrl || null, options?.forceFreshSocket === true);
+  }
+  return proxyAwareFetch(url, nativeOptions, proxyUrl ? { enabled: true, url: proxyUrl } : null);
+}
+
+const CLAUDE_TLS_DIRECT_FETCH = Object.assign(
+  async (url, options, proxyUrl) => {
+    if (!isClaudeTlsReady()) {
+      return claudeNativeFallback(url, options, proxyUrl);
+    }
+    try {
+      return await claudeTlsFetch(url, options, proxyUrl);
+    } catch (error) {
+      if (!isClaudeTlsCertError(error)) throw error;
+      disableClaudeTls(error.message);
+      return claudeNativeFallback(url, options, proxyUrl);
+    }
+  },
+  { proxyCapable: true }
+);
 
 // Auth header descriptors — derived from registry transport.auth, fallback to hardcoded defaults.
 const BEARER = { combined: true, header: "Authorization", scheme: "bearer" };
@@ -97,11 +125,16 @@ export class DefaultExecutor extends BaseExecutor {
     super(provider, PROVIDERS[provider] || PROVIDERS.openai);
   }
 
+  // Claude OAuth: pin the per-connection device id + account uuid before the
+  // request runs, so the fingerprint is stable for the whole request.
   // Gemini 4 long decode: a gemini-format request asking for more than one hop's output
   // re-sends the same body with the top-level continuationToken until the model finishes.
   async execute(args) {
     if (needsClaudeIdentity(this.provider, this.config.format, args.credentials)) {
       await ensureClaudeAccountIdentity(args.credentials, args.proxyOptions, args.log);
+    }
+    if (!args.directFetch && this.usesClaudeCodeWire(args)) {
+      args = { ...args, directFetch: CLAUDE_TLS_DIRECT_FETCH };
     }
     const result = await super.execute(args);
     if (this.config.format !== "gemini" || !result?.response?.ok) return result;
@@ -109,6 +142,13 @@ export class DefaultExecutor extends BaseExecutor {
     const nextHop = async (continuationToken) =>
       (await super.execute({ ...args, body: { ...args.body, continuationToken } })).response;
     return withGeminiLongDecode(result, { stream: args.stream, nextHop, signal: args.signal, log: args.log });
+  }
+
+  // Claude OAuth to first-party Anthropic rides the Claude Code TLS/header wire once wreq-js is loaded.
+  usesClaudeCodeWire({ model, stream, credentials }) {
+    if (this.provider !== "claude") return false;
+    if (!isOfficialAnthropicBase(this.buildUrl(model, stream, 0, credentials))) return false;
+    return isClaudeTlsReady();
   }
 
   transformRequest(model, body, stream, credentials) {
@@ -302,6 +342,7 @@ export class DefaultExecutor extends BaseExecutor {
   // grant = REFRESH_GRANTS[provider]; client creds resolved from PROVIDERS or this.config.
   refreshFromGrant(credentials, proxyOptions) {
     const grant = REFRESH_GRANTS[this.provider];
+    if (!grant) return null;
     const params = { grant_type: "refresh_token", refresh_token: credentials.refreshToken, ...grant.params(this) };
     return grant.encoding === "json"
       ? this.refreshWithJSON(grant.url(), params, proxyOptions)

@@ -71,7 +71,8 @@ async function normalizeProxyPoolId(proxyPoolId) {
 // T Router: lite projection for picker/list consumers that only need
 // identity + status — drops error strings, model locks, and token material.
 function liteConnection(c) {
-  const psd = c.providerSpecificData || {};
+  const psd = c.providerSpecificData && typeof c.providerSpecificData === "object" && !Array.isArray(c.providerSpecificData)
+    ? c.providerSpecificData : {};
   const trimmedPsd = {};
   // Identity/picker fields only — but keep the small scalars a few
   // consumers legitimately read (custom model lists for CLI-tool

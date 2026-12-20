@@ -13,11 +13,12 @@ export default {
     textIcon: "OZ",
     website: "https://opencode.ai/auth",
     notice: {
-      text: "OpenCode Zen PAYG: pay-as-you-go, key from https://opencode.ai/auth. Same models as Zen: paid + free tiers on the fast lane.",
+      text: "OpenCode Zen PAYG: pay-as-you-go. Paste a key from https://opencode.ai/auth.",
       apiKeyUrl: "https://opencode.ai/auth",
     },
   },
   category: "apikey",
+  authModes: ["apikey"],
   transport: {
     baseUrl: "https://opencode.ai/zen/v1/chat/completions",
     headers: {},

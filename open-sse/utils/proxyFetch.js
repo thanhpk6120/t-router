@@ -58,7 +58,7 @@ if (!globalThis.__trouterSystemFetch && systemFetch) {
 
 function resolveBaseFetch() {
   const g = globalThis.fetch;
-  if (g && g !== systemFetch && !isOwnPatchedFetch(g)) {
+  if (g && g !== systemFetch && !isOwnPatchedFetch(g) && g.__nextPatched !== true) {
     return g;
   }
   return rawFetch;
@@ -301,7 +301,7 @@ function safeTargetHost(url) {
   }
 }
 
-function resolveConnectionProxyUrl(targetUrl, proxyOptions) {
+export function resolveConnectionProxyUrl(targetUrl, proxyOptions) {
   const enabled = proxyOptions?.enabled === true || proxyOptions?.connectionProxyEnabled === true;
   if (!enabled) return null;
 
@@ -421,15 +421,17 @@ function isBodyReplaySafe(body) {
   return !(body && typeof body.getReader === "function" && body.locked);
 }
 
-async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = false) {
+export async function fetchWithTlsFallback(url, options = {}, proxyUrl = null, forceFreshSocket = false) {
+  const fresh = forceFreshSocket === true || options?.forceFreshSocket === true;
   try {
     // Protocol adapters may need Node's HTTP/1 transport on the direct path,
     // or custom TLS impersonation (wreq-js) even when routed through a proxy.
-    if (!proxyUrl && options.directFetch) return await options.directFetch(url, options);
+    const directOpts = fresh ? { ...options, forceFreshSocket: true } : options;
+    if (!proxyUrl && options.directFetch) return await options.directFetch(url, directOpts);
     if (options.directFetch && options.proxyAwareDirectFetch) {
-      return await options.directFetch(url, { ...options, _proxyUrl: proxyUrl }, proxyUrl);
+      return await options.directFetch(url, { ...directOpts, _proxyUrl: proxyUrl }, proxyUrl);
     }
-    const dispatcher = await getDispatcher(proxyUrl, false, forceFreshSocket);
+    const dispatcher = await getDispatcher(proxyUrl, false, fresh);
     // Resolve at call time: a test may have replaced globalThis.fetch with a
     // mock after this module loaded, and only our own patched instances must
     // be skipped (see isOwnPatchedFetch).
@@ -443,7 +445,7 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
       }
       // ponytail: in-memory insecure agent fallback for self-signed MITM corporate/antivirus certs
       console.warn(`[ProxyFetch] TLS cert verification failed (${err.cause?.code || err.code}), retrying with insecure TLS: ${url}`);
-      const insecureDispatcher = await getDispatcher(proxyUrl, true, forceFreshSocket);
+      const insecureDispatcher = await getDispatcher(proxyUrl, true, fresh);
       return await resolveBaseFetch()(url, { ...options, dispatcher: insecureDispatcher, _proxyUrl: proxyUrl, _inProxyAware: true });
     }
 
@@ -451,7 +453,7 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
     // once on the fresh-socket dispatcher instead of waiting out the connect timeout.
     if (
       !proxyUrl
-      && !forceFreshSocket
+      && !fresh
       && !options.directFetch
       && !options.signal?.aborted
       && isBodyReplaySafe(options.body)
@@ -673,7 +675,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       "x-relay-target": `${parsed.protocol}//${parsed.host}`,
       "x-relay-path": `${parsed.pathname}${parsed.search}`,
     };
-    const relayRes = await resolveBaseFetch()(vercelRelayUrl, { ...options, headers: relayHeaders });
+    const relayRes = await resolveBaseFetch()(vercelRelayUrl, { ...options, headers: relayHeaders, _inProxyAware: true });
     return tagProxyUsed(relayRes, {
       proxied: true,
       poolId: normalizeString(proxyOptions?.proxyPoolId) || null,
@@ -874,11 +876,15 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
               "x-relay-target": `${parsed.protocol}//${parsed.host}`,
               "x-relay-path": `${parsed.pathname}${parsed.search}`,
             };
-            res = await resolveBaseFetch()(candidate.vercelRelayUrl, { ...candidateOptions, headers: relayHeaders });
+            res = await resolveBaseFetch()(candidate.vercelRelayUrl, { ...candidateOptions, headers: relayHeaders, _inProxyAware: true });
           } else if (adapterCapable) {
             // Transport-owning adapter (wreq-js TLS impersonation): it must
             // drive the proxy itself, so hand it THIS candidate's URL.
-            res = await options.directFetch(url, { ...candidateOptions, proxyUrl: curProxyUrl }, curProxyUrl);
+            res = await options.directFetch(
+              url,
+              { ...candidateOptions, proxyUrl: curProxyUrl, ...(forceFreshSocket ? { forceFreshSocket: true } : {}) },
+              curProxyUrl
+            );
           } else {
             res = await fetchWithTlsFallback(url, candidateOptions, curProxyUrl, forceFreshSocket);
           }
@@ -1024,10 +1030,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
  */
 async function patchedFetch(url, options = {}) {
   if (options?._inProxyAware) {
-    const sys = globalThis.__trouterSystemFetch;
-    if (typeof sys === "function") {
-      return sys(url, options);
-    }
+    return rawFetch(url, options);
   }
   return proxyAwareFetch(url, options, null);
 }

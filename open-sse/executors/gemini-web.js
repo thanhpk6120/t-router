@@ -513,6 +513,7 @@ export class GeminiWebExecutor extends BaseExecutor {
 
       page = await context.newPage();
 
+
       const readQuota = await openGeminiApp(page);
       if (signal?.aborted) {
         throw signal.reason instanceof Error ? signal.reason : new Error("Request aborted");
@@ -594,7 +595,6 @@ export class GeminiWebExecutor extends BaseExecutor {
       // and those bodies can't be re-read via CDP once the stream completes.
       const baseReply = await readReplyState(page);
 
-      const hasTools = Array.isArray(requestedTools) && requestedTools.length > 0;
       if (hasTools) {
         const responseText = await waitForGeminiReply({
           page,
