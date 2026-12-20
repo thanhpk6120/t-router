@@ -5,6 +5,11 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.6.3-pro.40-t.1 (2026-12-21)
+
+- Synced upstream updates from **9router** (`0.6.3`) and **9router-pro** (`0.5.109-pro.40`): provider stability/fallback error rules, combo Retry-After propagation, abortable executor retries, custom-model typed picker, auth/placeholder hardening, and packaging hygiene.
+- Fixed legacy API key reveal/copy recovery, OAuth reconnect 404 handling, compatible-provider model refresh fallback, web media provider detail routes, `DATA_DIR` tilde expansion, and regenerated the Material Symbols font subset (includes `cloud_download`).
+
 ## 0.5.128-pro.32-t.1 (2026-12-05)
 
 - Automated sync with upstream 9router (0.5.128) & 9router-pro (0.5.109-pro.32).
