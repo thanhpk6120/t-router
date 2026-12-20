@@ -248,6 +248,7 @@ fi
 
 run_verify_gate() {
   local err_file="$LOG_DIR/last-verify-error.txt"
+  local autotest_failed=false
   : > "$err_file"
 
   log "[Verify 1/4] Checking t-router invariants..."
@@ -312,6 +313,19 @@ run_verify_gate() {
     fi
   done
 
+  # [Verify 5/5] UI + API autotest against the staging instance, still booted.
+  local chrome_bin=""
+  chrome_bin=$(command -v chromium-browser || command -v chromium || command -v google-chrome || true)
+  local autotest_skip=""
+  [ -z "$chrome_bin" ] && autotest_skip="UI_AUTOTEST_SKIP_BROWSER=1"
+  : > "$LOG_DIR/last-autotest.log"
+  log "[Verify 5/5] UI + API autotest on 20127 (browser=${chrome_bin:-off}, mutate=on)..."
+  if ! env $autotest_skip CHROME_PATH="$chrome_bin" UI_AUTOTEST_MUTATE=1 \
+      node "$DIR_TROUTER/scripts/ui-autotest.mjs" --base http://127.0.0.1:20127 \
+      --data-dir "$STAGE_DATA" --artifacts "$LOG_DIR/ui-artifacts" >>"$LOG_DIR/last-autotest.log" 2>&1; then
+    autotest_failed=true
+  fi
+
   kill "$STAGE_PID" 2>/dev/null || true
   wait "$STAGE_PID" 2>/dev/null || true
   STAGE_PID=""
@@ -327,7 +341,12 @@ run_verify_gate() {
     return 1
   fi
 
-  log "All 4 verification gates PASSED (port 20127 returned root=$code_root auth=$code_auth)."
+  if [ "$autotest_failed" = true ]; then
+    tail -n 60 "$LOG_DIR/last-autotest.log" > "$err_file" 2>/dev/null || true
+    return 1
+  fi
+
+  log "All 5 verification gates PASSED (port 20127 root=$code_root auth=$code_auth, autotest OK)."
   return 0
 }
 

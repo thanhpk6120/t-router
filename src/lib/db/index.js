@@ -185,6 +185,7 @@ export async function exportDb(options = {}) {
     disabledModels: {},
     briefMode: {},
     tokenSaverStats: {},
+    promptInjectStats: {},
   };
 
   if (wants("combos")) {
