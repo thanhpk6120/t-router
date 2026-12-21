@@ -1524,6 +1524,11 @@ function CapacityAdapterModelRow({ id, model, index, total, enabled, getCaps, on
 
 function ModelItem({ id, index, model, prefixById = {}, isFirst, isLast, onEdit, onMoveUp, onMoveDown, onRemove, pinLabel = null, onPin = null }) {
   const { attributes, listeners, setNodeRef, transform, isDragging } = useSortable({ id });
+  const display = displayBacking(model, prefixById);
+  // Keep the last 6 chars visible when the row is too narrow: long
+  // provider/model IDs otherwise truncate to the same prefix and look identical.
+  const tail = display && display.length > 16 ? display.slice(-6) : "";
+  const head = tail ? display.slice(0, -6) : display;
   const style = {
     transform: CSS.Transform.toString(transform),
     // no transition — prevents the CSS settle animation fighting React's re-render on drop
@@ -1540,8 +1545,11 @@ function ModelItem({ id, index, model, prefixById = {}, isFirst, isLast, onEdit,
   };
 
   const handleKeyDown = (e) => {
+    // Keep Space/Enter/Arrows from reaching dnd-kit's sortable keyboard
+    // sensor while the inline editor is focused.
+    e.stopPropagation();
     if (e.key === "Enter") commit();
-    if (e.key === "Escape") { e.stopPropagation(); setDraft(model); setEditing(false); }
+    if (e.key === "Escape") { setDraft(model); setEditing(false); }
   };
 
   return (
@@ -1550,43 +1558,49 @@ function ModelItem({ id, index, model, prefixById = {}, isFirst, isLast, onEdit,
       style={style}
       className={`group flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 bg-black/[0.02] hover:bg-black/[0.04] dark:bg-white/[0.02] dark:hover:bg-white/[0.04] transition-colors ${isDragging ? "shadow-md ring-1 ring-primary/30" : ""}`}
     >
-      {/* Drag handle */}
-      <button
+      {/* Drag region: the whole prefix/name area is draggable, not just the
+          small handle. The text still opens inline edit on a plain click. */}
+      <div
         {...attributes}
         {...listeners}
-        type="button"
-        className="cursor-grab touch-none p-0.5 rounded text-text-muted hover:text-primary active:cursor-grabbing shrink-0"
+        className="flex min-w-0 flex-1 cursor-grab items-center gap-1.5 active:cursor-grabbing"
         title="Drag to reorder"
       >
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-          <circle cx="9" cy="4" r="2"/><circle cx="15" cy="4" r="2"/>
-          <circle cx="9" cy="12" r="2"/><circle cx="15" cy="12" r="2"/>
-          <circle cx="9" cy="20" r="2"/><circle cx="15" cy="20" r="2"/>
-        </svg>
-      </button>
+        <span className="shrink-0 touch-none rounded p-1 text-text-muted hover:text-primary" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+            <circle cx="9" cy="4" r="2"/><circle cx="15" cy="4" r="2"/>
+            <circle cx="9" cy="12" r="2"/><circle cx="15" cy="12" r="2"/>
+            <circle cx="9" cy="20" r="2"/><circle cx="15" cy="20" r="2"/>
+          </svg>
+        </span>
 
-      {/* Index badge */}
-      <span className="text-[10px] font-medium text-text-muted w-3 text-center shrink-0">{index + 1}</span>
+        {/* Index badge */}
+        <span className="text-[10px] font-medium text-text-muted w-3 text-center shrink-0">{index + 1}</span>
 
-      {/* Inline editable model value */}
-      {editing ? (
-        <input
-          autoFocus
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={commit}
-          onKeyDown={handleKeyDown}
-          className="min-w-0 flex-1 rounded border border-primary/40 bg-white px-1.5 py-0.5 font-mono text-xs text-text-main outline-none dark:bg-black/20"
-        />
-      ) : (
-        <div
-          className="min-w-0 flex-1 cursor-text truncate rounded px-1.5 py-0.5 font-mono text-xs text-text-main hover:bg-black/5 dark:hover:bg-white/5"
-          onClick={() => setEditing(true)}
-          title="Click to edit"
-        >
-          {displayBacking(model, prefixById)}
-        </div>
-      )}
+        {/* Inline editable model value */}
+        {editing ? (
+          <input
+            autoFocus
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commit}
+            onKeyDown={handleKeyDown}
+            onPointerDown={(e) => e.stopPropagation()}
+            className="min-w-0 flex-1 rounded border border-primary/40 bg-white px-1.5 py-0.5 font-mono text-xs text-text-main outline-none dark:bg-black/20"
+          />
+        ) : (
+          <div
+            className="min-w-0 flex-1 cursor-text rounded px-1.5 py-0.5 font-mono text-xs text-text-main hover:bg-black/5 dark:hover:bg-white/5"
+            onClick={() => setEditing(true)}
+            title={`${display} — click to edit`}
+          >
+            <span className="flex min-w-0 items-center">
+              <span className="min-w-0 truncate">{head}</span>
+              {tail && <span className="shrink-0">{tail}</span>}
+            </span>
+          </div>
+        )}
+      </div>
 
       {/* Priority arrows */}
       <div className="flex shrink-0 items-center gap-0.5">
@@ -1736,8 +1750,17 @@ function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, prefi
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   );
 
-  // Use stable index-based IDs so duplicates and similar names are handled correctly
-  const modelItems = models.map((model, i) => ({ uid: `item-${i}`, model }));
+  // IDs follow the model value (not array position) so dnd-kit tracks the
+  // same item across a reorder and React keeps each row's local edit state
+  // attached to its model. A numeric suffix keeps duplicate values distinct.
+  const modelItems = useMemo(() => {
+    const seen = new Map();
+    return models.map((model) => {
+      const count = seen.get(model) || 0;
+      seen.set(model, count + 1);
+      return { uid: `${model}#${count}`, model };
+    });
+  }, [models]);
 
   const handleDragEnd = (event) => {
     const { active, over } = event;
@@ -1866,6 +1889,7 @@ function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, prefi
         isOpen={isOpen}
         onClose={onClose}
         title={isEdit ? "Edit Combo" : "Create Combo"}
+        size="xl"
       >
         <div className="flex flex-col gap-3">
           {/* Name */}
