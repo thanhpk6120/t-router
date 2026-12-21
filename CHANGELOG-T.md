@@ -5,6 +5,11 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.6.3-pro.40-t.2 (2026-12-22)
+
+- Fixed combo model reordering in the Edit Combo modal: sortable IDs now follow the model value instead of array index, the drag target covers the handle, index badge and model label, and inline-edit keys no longer trigger the drag sensor.
+- Improved truncated model name readability: the modal uses the wider `xl` layout and keeps the last 6 characters visible with the full model name in the tooltip.
+
 ## 0.6.3-pro.40-t.1 (2026-12-21)
 
 - Synced upstream updates from **9router** (`0.6.3`) and **9router-pro** (`0.5.109-pro.40`): provider stability/fallback error rules, combo Retry-After propagation, abortable executor retries, custom-model typed picker, auth/placeholder hardening, and packaging hygiene.
