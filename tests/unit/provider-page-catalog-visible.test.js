@@ -1,5 +1,12 @@
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { getModelKind } from "../../src/shared/constants/models.js";
+
+const PROVIDER_PAGE_SRC = readFileSync(
+  fileURLToPath(new URL("../../src/app/(dashboard)/dashboard/providers/[id]/page.js", import.meta.url)),
+  "utf8",
+);
 
 // Exact rows from the server DB (kv loadedModels,
 // connection 5216236f-19ff-48df-a40f-4aa254a84f74): an Anthropic-compatible
@@ -25,5 +32,18 @@ describe("provider page — a loaded catalog is actually listed", () => {
   it("still hides real media rows", () => {
     const rows = [{ id: "txt-embed", type: "embedding" }, { id: "chat-a", type: "model" }];
     expect(visibleOnProviderPage(rows).map((m) => m.id)).toEqual(["chat-a"]);
+  });
+
+  it("loads the catalog for no-auth providers that own no connection rows", () => {
+    // OpenCode Free (and any noAuth free provider) must read
+    // /api/providers/<providerId>/models on mount; otherwise liveModels stays
+    // [] and only custom rows appear under "Available Models".
+    const effect = PROVIDER_PAGE_SRC.slice(
+      PROVIDER_PAGE_SRC.indexOf("const connection = connections.find"),
+      PROVIDER_PAGE_SRC.indexOf("const handleSetAlias"),
+    );
+    expect(effect).toContain("isFreeNoAuth");
+    expect(effect).toContain("`/api/providers/${encodeURIComponent(providerId)}/models`");
+    expect(effect).not.toMatch(/if \(!connection\?\.id\) \{\s*setLiveModels\(\[\]\)/);
   });
 });

@@ -654,7 +654,15 @@ export default function ProviderDetailPage() {
     // "nothing detected" signal, not a reason to skip the fetch.
 
     const connection = connections.find((item) => item.isActive !== false);
-    if (!connection?.id) {
+    // No-auth free providers (OpenCode Free, …) own no connection rows, so the
+    // route serves their catalog by provider id. Without this fallback the page
+    // only showed custom rows and hid the stored/live catalog until "Load models".
+    const modelsUrl = connection?.id
+      ? `/api/providers/${connection.id}/models`
+      : isFreeNoAuth
+        ? `/api/providers/${encodeURIComponent(providerId)}/models`
+        : null;
+    if (!modelsUrl) {
       setLiveModels([]);
       if (providerId === "zed") setLiveModelsError(null);
       return;
@@ -662,7 +670,7 @@ export default function ProviderDetailPage() {
 
     let cancelled = false;
     if (providerId === "zed") setLiveModelsError(null);
-    fetch(`/api/providers/${connection.id}/models`, { cache: "no-store" })
+    fetch(modelsUrl, { cache: "no-store" })
       .then(async (res) => ({ ok: res.ok, data: await res.json().catch(() => null) }))
       .then(({ ok, data }) => {
         if (cancelled) return;
@@ -684,7 +692,7 @@ export default function ProviderDetailPage() {
       });
 
     return () => { cancelled = true; };
-  }, [providerId, connections]);
+  }, [providerId, connections, isFreeNoAuth]);
 
 
   const handleSetAlias = async (modelId, alias, providerAliasOverride = providerAlias) => {
