@@ -5,6 +5,11 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.6.3-pro.40-t.4 (2026-12-23)
+
+- Fixed the provider detail page hiding the loaded catalog for no-auth providers (OpenCode Free, etc.): the live-catalog effect only fetched `/api/providers/<connectionId>/models`, but no-auth providers own no connection row, so `liveModels` stayed empty and "Available Models" showed only custom model rows. The page now falls back to `/api/providers/<providerId>/models` for no-auth free providers, matching `/v1/models` and the model picker.
+- Added a regression test covering the no-auth catalog fallback.
+
 ## 0.6.3-pro.40-t.3 (2026-12-23)
 
 - Fixed provider-level proxy pools being bypassed for keyed connections: the Add API Key modal defaulted to the explicit-direct marker `__none__`, which made every newly added key ignore the provider's proxy pool/rotation config. New keys now default to "Default (inherit provider proxy)"; `__none__` is only written when "Direct (explicit — ignores provider proxy)" is chosen.
