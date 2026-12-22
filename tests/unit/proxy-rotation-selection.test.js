@@ -20,8 +20,13 @@ describe("resolveRotationPoolIds", () => {
     expect(resolveRotationPoolIds(pools, [])).toEqual(["a", "b", "d"]);
   });
 
-  it("restricts rotation to the selected subset", () => {
-    expect(resolveRotationPoolIds(pools, ["d", "a"])).toEqual(["a", "d"]);
+  it("restricts rotation to the selected subset, keeping its priority order", () => {
+    expect(resolveRotationPoolIds(pools, ["d", "a"])).toEqual(["d", "a"]);
+  });
+
+  it("keeps direct last when real pools are selected", () => {
+    const withDirect = [...pools, { id: "direct", proxyUrl: "direct" }];
+    expect(resolveRotationPoolIds(withDirect, ["direct", "d", "a"])).toEqual(["d", "a", "direct"]);
   });
 
   it("drops selected ids that are gone or unusable", () => {

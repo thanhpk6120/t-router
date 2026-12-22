@@ -155,8 +155,18 @@ export function resolveRotationPoolIds(allPools, selectedIds, proxySource = "bot
       filtered = sourcePools.filter((p) => p.id !== "direct");
     }
   } else {
-    const wanted = new Set(selectedIds);
-    filtered = sourcePools.filter((p) => wanted.has(p.id));
+    // Saved selection is also the priority order (fallback strategy walks
+    // targetIds from index 0). Re-sorting by the pool table's updatedAt order
+    // let a recently-tested "direct" pool jump ahead of the configured proxies.
+    const byId = new Map(sourcePools.map((p) => [p.id, p]));
+    const seen = new Set();
+    filtered = [];
+    for (const id of selectedIds) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const pool = byId.get(id);
+      if (pool) filtered.push(pool);
+    }
   }
 
   if (proxySource === "both") {
@@ -167,6 +177,14 @@ export function resolveRotationPoolIds(allPools, selectedIds, proxySource = "bot
       if (!aRot && bRot) return 1;
       return 0;
     });
+  }
+
+  // "direct" is the last-resort fallback when any real pool is in the list:
+  // fallback walks from index 0, so keeping direct at the end preserves the
+  // configured proxies as primary targets.
+  const directIndex = filtered.findIndex((p) => p.id === "direct");
+  if (directIndex !== -1 && filtered.length > 1) {
+    filtered.push(filtered.splice(directIndex, 1)[0]);
   }
 
   return filtered.map((p) => p.id);

@@ -53,4 +53,12 @@ describe("dashboard shows the proxy in use", () => {
     expect(poolsPage).toContain("pool.lastExitIp");
     expect(poolsPage).toContain("data.exitIp");
   });
+
+  it("new API-key connections inherit the provider-level proxy by default", () => {
+    const modal = read("src/app/(dashboard)/dashboard/providers/[id]/AddApiKeyModal.js");
+    // "__none__" is an explicit-direct marker; a default must not write it.
+    expect(modal).toContain("proxyPoolId: INHERIT_PROXY_POOL_VALUE");
+    expect(modal).toContain('formData.proxyPoolId === INHERIT_PROXY_POOL_VALUE ? null : formData.proxyPoolId');
+    expect(modal).toContain("Default (inherit provider proxy)");
+  });
 });

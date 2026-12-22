@@ -11,6 +11,9 @@ import { parseAzureDeploymentNames } from "open-sse/providers/azureDeployment.js
 const BULK_PLACEHOLDER = `name1|sk-key1\nname2|sk-key2\nsk-key-only-auto-named`;
 
 export default function AddApiKeyModal({ isOpen, provider, providerName, isCompatible, isAnthropic, authType, authHint, website, proxyPools, error, existingNames, onSave, onBulkDone, onClose }) {
+  // Default to inheriting the provider-level proxy config; "__none__" is the
+  // explicit-direct marker and must only be sent when the user picks it.
+  const INHERIT_PROXY_POOL_VALUE = "__inherit__";
   const NONE_PROXY_POOL_VALUE = "__none__";
   const isOllamaLocal = provider === "ollama-local";
   const isCookie = authType === "cookie";
@@ -37,7 +40,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
     apiKey: "",
     defaultModel: "",
     priority: 1,
-    proxyPoolId: NONE_PROXY_POOL_VALUE,
+    proxyPoolId: INHERIT_PROXY_POOL_VALUE,
     ollamaHostUrl: "",
   });
   const [azureData, setAzureData] = useState({
@@ -189,7 +192,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
         apiKey: formData.apiKey,
         defaultModel: isCompatible ? formData.defaultModel.trim() : undefined,
         priority: formData.priority,
-        proxyPoolId: formData.proxyPoolId,
+        proxyPoolId: formData.proxyPoolId === INHERIT_PROXY_POOL_VALUE ? null : formData.proxyPoolId,
         testStatus: isValid ? "active" : "unknown",
         providerSpecificData: buildProviderSpecificData()
       });
@@ -505,10 +508,11 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
           value={formData.proxyPoolId}
           onChange={(e) => setFormData({ ...formData, proxyPoolId: e.target.value })}
           options={[
-            { value: NONE_PROXY_POOL_VALUE, label: "None" },
-            ...(proxyPools || []).map((pool) => ({ value: pool.id, label: pool.name })),
+            { value: INHERIT_PROXY_POOL_VALUE, label: "Default (inherit provider proxy)" },
+            { value: NONE_PROXY_POOL_VALUE, label: "Direct (explicit — ignores provider proxy)" },
+            ...(proxyPools || []).filter((pool) => pool.id !== "direct").map((pool) => ({ value: pool.id, label: pool.name })),
           ]}
-          placeholder="None"
+          placeholder="Default (inherit provider proxy)"
         />
 
         {(proxyPools || []).length === 0 && (
