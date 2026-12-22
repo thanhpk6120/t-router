@@ -5,6 +5,12 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.6.3-pro.40-t.3 (2026-12-23)
+
+- Fixed provider-level proxy pools being bypassed for keyed connections: the Add API Key modal defaulted to the explicit-direct marker `__none__`, which made every newly added key ignore the provider's proxy pool/rotation config. New keys now default to "Default (inherit provider proxy)"; `__none__` is only written when "Direct (explicit — ignores provider proxy)" is chosen.
+- Fixed proxy rotation priority in `resolveRotationPoolIds`: the saved `proxyPoolIds` order is now preserved (instead of being re-sorted by pool `updatedAt`) and the `direct` pool is always kept last when real proxies are selected, so `fallback` rotation actually routes through the configured proxies first.
+- Added regression tests for the add-key default and rotation priority order.
+
 ## 0.6.3-pro.40-t.2 (2026-12-22)
 
 - Fixed combo model reordering in the Edit Combo modal: sortable IDs now follow the model value instead of array index, the drag target covers the handle, index badge and model label, and inline-edit keys no longer trigger the drag sensor.
