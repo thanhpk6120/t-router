@@ -5,6 +5,10 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.6.3-pro.40-t.6 (2026-12-27)
+
+- Fixed the MCP gateway leaving a hardcoded old version (`0.5.123-pro.31-t.1`) in `GET /api/mcp/gateway` and the `initialize` `serverInfo`; it now reports `package.json` version like `/api/version`.
+
 ## 0.6.3-pro.40-t.5 (2026-12-27)
 
 - Added System One configuration in Media Providers → System One: a **System One Router** card saves the default System One model/combo for Smart Router combos (`settings.systemoneRouterModel`), and System One combos (`kind="systemone"`) can be created and managed from the same page.
