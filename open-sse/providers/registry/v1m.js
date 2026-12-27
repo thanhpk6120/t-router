@@ -25,6 +25,7 @@ export default {
   serviceKinds: ["systemone"],
   systemoneConfig: {
     baseUrl: "https://v1m.ir/v1/systemone",
+    modelsUrl: "https://v1m.ir/v1/models",
     authType: "apikey",
     authHeader: "bearer",
   },

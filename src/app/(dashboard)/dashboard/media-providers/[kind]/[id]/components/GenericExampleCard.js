@@ -93,8 +93,10 @@ export function GenericExampleCard({ providerId, kind }) {
       .then((r) => r.json())
       .then((d) => { if (d.publicUrl) setTunnelEndpoint(d.publicUrl); })
       .catch(() => {});
-    // Load active connections of this provider for pinning
-    fetch("/api/providers/client")
+    // Load active connections of this provider for pinning. /api/providers/client
+    // only lists usage-eligible providers, which hides System One-only providers
+    // (v1m, nace) — read the provider-filtered connections instead.
+    fetch(`/api/providers?provider=${encodeURIComponent(providerId)}&lite=1`)
       .then((r) => r.json())
       .then((d) => {
         const conns = (d.connections || []).filter((c) => c.provider === providerId && c.isActive !== false);
@@ -175,16 +177,31 @@ export function GenericExampleCard({ providerId, kind }) {
     if (binaryImageUrl) { try { URL.revokeObjectURL(binaryImageUrl); } catch {} setBinaryImageUrl(""); }
     const start = Date.now();
     try {
-      const headers = { "Content-Type": "application/json" };
-      if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
-      if (pinnedConnectionId) headers["x-connection-id"] = pinnedConnectionId;
-      if (useStreaming) headers["Accept"] = "text/event-stream";
       const body = { ...requestBody, model: modelFull };
-      const res = await fetch(`/api${apiPathWithQuery}`, {
-        method: kindConfig.endpoint.method,
-        headers,
-        body: JSON.stringify(body),
-      });
+      let res;
+      if (kind === "systemone") {
+        // Run through the server-side example proxy: router API keys are hashed
+        // at rest, so the browser has no usable plaintext key to send.
+        res = await fetch("/api/systemone/example", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            body,
+            ...(apiKey ? { apiKey } : {}),
+            ...(pinnedConnectionId ? { connectionId: pinnedConnectionId } : {}),
+          }),
+        });
+      } else {
+        const headers = { "Content-Type": "application/json" };
+        if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+        if (pinnedConnectionId) headers["x-connection-id"] = pinnedConnectionId;
+        if (useStreaming) headers["Accept"] = "text/event-stream";
+        res = await fetch(`/api${apiPathWithQuery}`, {
+          method: kindConfig.endpoint.method,
+          headers,
+          body: JSON.stringify(body),
+        });
+      }
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         setError(data?.error?.message || data?.error || `HTTP ${res.status}`);
@@ -316,11 +333,16 @@ export function GenericExampleCard({ providerId, kind }) {
           </div>
         </Row>
 
-        {/* API Key */}
+        {/* API Key — editable so the user can paste/choose the key for the snippet
+            (and override the server-side example auth when provided) */}
         <Row label="API Key">
-          <span className="px-3 py-1.5 text-sm font-mono text-text-main bg-sidebar rounded-lg truncate block">
-            {apiKey ? `${apiKey.slice(0, 8)}${"\u2022".repeat(Math.min(20, Math.max(0, apiKey.length - 8)))}` : <span className="text-text-muted italic">No key configured</span>}
-          </span>
+          <input
+            type="password"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder="sk-... (leave empty to use the server internal token)"
+            className="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary font-mono"
+          />
         </Row>
 
         {/* Connection picker - only show when 2+ connections (or any with email) */}

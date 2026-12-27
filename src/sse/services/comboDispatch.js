@@ -190,7 +190,12 @@ export async function dispatchCombo({
     sessionSticky: comboCfg.sessionSticky !== false,
     confidenceThreshold: typeof comboCfg.confidenceThreshold === "number" ? comboCfg.confidenceThreshold : 0.8,
     resolveSmartChoice: comboStrategy === "smart"
-      ? (b, m) => resolveSmartChoice({ body: b, models: m, routerModel: comboCfg.routerModel, log })
+      ? (b, m) => resolveSmartChoice({
+        body: b,
+        models: m,
+        routerModel: comboCfg.routerModel || settings.systemoneRouterModel,
+        log,
+      })
       : null,
   });
 }

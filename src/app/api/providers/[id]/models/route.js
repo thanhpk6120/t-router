@@ -3,7 +3,16 @@ import { getProviderConnectionById } from "@/models";
 import { getLoadedModels, setLoadedModels } from "@/lib/db/index.js";
 import { normalizeModelRows } from "@/shared/utils/modelRows.js";
 import { getSettings } from "@/lib/localDb";
-import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
+import {
+  isOpenAICompatibleProvider,
+  isAnthropicCompatibleProvider,
+  AI_PROVIDERS,
+} from "@/shared/constants/providers";
+import {
+  resolveSystemoneModelsUrl,
+  isSystemoneOnlyProvider,
+  filterSystemoneCatalog,
+} from "open-sse/services/systemoneModels.js";
 import { fetchCompatibleProviderModels } from "@/lib/compatibleModels";
 import { GEMINI_CONFIG, ANTIGRAVITY_CONFIG, ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
 import { refreshGoogleToken, refreshCodexToken, updateProviderCredentials } from "@/sse/services/tokenRefresh";
@@ -132,6 +141,62 @@ const getStaticProviderModels = (providerId) =>
     id: model.id,
     name: model.name || model.id,
   }));
+
+const getStaticSystemoneModels = (providerId) =>
+  getStaticProviderModels(providerId)
+    .filter((model) => (model.kind || model.type) === "systemone")
+    .map((model) => ({ ...model, kind: "systemone" }));
+
+// System One decision models are served from a per-provider catalog endpoint
+// (v1m/nace expose GET /v1/models; opencode family exposes /inference/v1/models).
+// Filter/tag rows as kind "systemone" so the picker and provider page agree, and
+// fall back to the registry list when the live endpoint is unavailable.
+const resolveSystemoneConnectionModels = async (providerId, connection) => {
+  const baseUrlOverride = connection?.providerSpecificData?.baseUrl || "";
+  const url = resolveSystemoneModelsUrl(providerId, baseUrlOverride);
+  const staticModels = getStaticSystemoneModels(providerId);
+  if (!url) {
+    return {
+      models: staticModels,
+      source: "static",
+      warning: `No live System One catalog endpoint for ${providerId}; showing the built-in catalog.`,
+    };
+  }
+  const token = connection?.providerSpecificData?.copilotToken
+    || connection?.accessToken
+    || connection?.apiKey
+    || (AI_PROVIDERS[providerId]?.noAuth ? "public" : null);
+  try {
+    const res = await fetch(url, {
+      headers: {
+        Accept: "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) {
+      return {
+        models: staticModels,
+        source: "static",
+        warning: `System One catalog request failed (${res.status}); showing the built-in catalog.`,
+      };
+    }
+    const data = await res.json().catch(() => null);
+    const live = filterSystemoneCatalog(parseOpenAIStyleModels(data), providerId);
+    if (live.length > 0) return { models: live, source: "live" };
+    return {
+      models: staticModels,
+      source: "static",
+      warning: "Provider returned no System One models; showing the built-in catalog.",
+    };
+  } catch (error) {
+    return {
+      models: staticModels,
+      source: "static",
+      warning: `Failed to fetch System One catalog: ${error?.message || "network error"}`,
+    };
+  }
+};
 
 // Every /models payload this route returns goes through normalizeModelRows
 // (see src/shared/utils/modelRows.js): upstreams are not uniform, and a raw
@@ -651,8 +716,24 @@ export async function GET(request, { params }) {
     const { id } = await params;
     const { searchParams } = new URL(request.url);
     const refresh = searchParams.get("refresh") === "1";
+    const kindParam = searchParams.get("kind") || null;
     const connection = await getProviderConnectionById(id);
-    const cacheKey = connection?.id || id;
+    const cacheKey = (connection?.id || id) + (kindParam === "systemone" ? ":systemone" : "");
+
+    // Carry the registry kind onto rows the upstream did not type, so
+    // kind-filtered pages (systemone/image/tts) recognise them — both freshly
+    // fetched and previously stored catalogs.
+    const enrichKinds = (models, providerForKind) => {
+      const staticKindById = new Map(
+        getModelsByProviderId(providerForKind).map((m) => [m.id, m.kind || m.type])
+      );
+      return (Array.isArray(models) ? models : []).map((m) => {
+        if (!m || m.kind) return m;
+        const kind = staticKindById.get(m.id);
+        return kind ? { ...m, kind } : m;
+      });
+    };
+    const providerForKind = connection?.provider || id;
 
     if (!refresh) {
       const saved = await getLoadedModels(cacheKey);
@@ -660,7 +741,7 @@ export async function GET(request, { params }) {
         return NextResponse.json({
           provider: connection?.provider || id,
           connectionId: connection?.id || null,
-          models: saved.models,
+          models: enrichKinds(saved.models, providerForKind),
           source: saved.source || "stored",
           updatedAt: saved.updatedAt,
           cached: true,
@@ -671,15 +752,16 @@ export async function GET(request, { params }) {
     // Persist + answer in one place so every resolver below shares the cache.
     const remember = async (models, extra = {}) => {
       const normalized = normalizeModels(models);
+      const enriched = enrichKinds(normalized, extra.provider || providerForKind);
       const updatedAt = new Date().toISOString();
       const source = extra.source || "live";
-      if (normalized.length > 0) {
-        await setLoadedModels(cacheKey, { models: normalized, updatedAt, source });
+      if (enriched.length > 0) {
+        await setLoadedModels(cacheKey, { models: enriched, updatedAt, source });
       }
       return NextResponse.json({
         provider: connection?.provider || id,
         connectionId: connection?.id || null,
-        models: normalized,
+        models: enriched,
         source,
         updatedAt,
         cached: false,
@@ -695,7 +777,7 @@ export async function GET(request, { params }) {
         return NextResponse.json({
           provider: connection?.provider || id,
           connectionId: connection?.id || null,
-          models: saved.models,
+          models: enrichKinds(saved.models, providerForKind),
           source: saved.source || "stored",
           updatedAt: saved.updatedAt,
           cached: true,
@@ -707,6 +789,10 @@ export async function GET(request, { params }) {
     };
 
     if (!connection) {
+      if (kindParam === "systemone" || isSystemoneOnlyProvider(id)) {
+        const result = await resolveSystemoneConnectionModels(id, null);
+        return remember(result.models, { source: result.source, warning: result.warning });
+      }
       // No-auth providers own no connection rows, so the dashboard cannot pass a
       // connection id. Serve their REAL catalog when the upstream exposes one —
       // OpenCode publishes /models and accepts the anonymous "public" credential
@@ -756,6 +842,11 @@ export async function GET(request, { params }) {
         return failed(result.error, result.status);
       }
       return remember(result.models);
+    }
+
+    if (kindParam === "systemone" || isSystemoneOnlyProvider(connection.provider)) {
+      const result = await resolveSystemoneConnectionModels(connection.provider, connection);
+      return remember(result.models, { source: result.source, warning: result.warning });
     }
 
     const config = PROVIDER_MODELS_CONFIG[connection.provider];

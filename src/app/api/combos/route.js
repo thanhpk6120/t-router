@@ -67,7 +67,11 @@ export async function POST(request) {
     if (!Array.isArray(memberList)) {
       return NextResponse.json({ error: "models must be an array" }, { status: 400 });
     }
-    if (memberList.length === 0) {
+    // Media-kind combos (systemone/image/tts/...) are created empty from their
+    // kind page and filled in on the combo detail page. LLM combos still need
+    // at least one member at create time (opt20 m2).
+    const isMediaKind = typeof kind === "string" && kind.length > 0 && kind !== "llm";
+    if (memberList.length === 0 && !isMediaKind) {
       return NextResponse.json({ error: "At least one member is required" }, { status: 400 });
     }
 

@@ -27,6 +27,9 @@ const DEFAULT_SETTINGS = {
   comboStrategy: "auto",
   comboStickyRoundRobinLimit: 1,
   comboStrategies: {},
+  // Global default System One router model (or systemone-kind combo name) for
+  // Smart Router combos that do not set their own routerModel.
+  systemoneRouterModel: "",
   comboOrder: [],
   // Per-combo member pins (P3-28): { [comboName]: { [member]: { id, label } | id } }
   comboMemberPins: {},

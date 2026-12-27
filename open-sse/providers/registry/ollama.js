@@ -38,6 +38,7 @@ export default {
   serviceKinds: ["llm", "webFetch", "systemone"],
   systemoneConfig: {
     baseUrl: "https://ollama.com/v1/systemone",
+    modelsUrl: "https://ollama.com/api/tags",
     authType: "apikey",
     authHeader: "bearer",
   },

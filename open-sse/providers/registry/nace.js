@@ -33,6 +33,8 @@ export default {
   serviceKinds: ["systemone"],
   systemoneConfig: {
     baseUrl: "https://console.nace.ai/v1/systemone",
+    // Live catalog: GET https://console.nace.ai/v1/models (Bearer key).
+    modelsUrl: "https://console.nace.ai/v1/models",
     // A saved host (providerSpecificData.baseUrl) is joined with this path.
     path: "/v1/systemone",
     authType: "apikey",

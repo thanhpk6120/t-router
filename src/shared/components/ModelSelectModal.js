@@ -49,15 +49,17 @@ const catalogCache = new Map(); // `${fetchId}` -> { at, entry }
 // would blank the picker on a transient error, and treating "asked and empty"
 // as "unknown" is what let the stale registry leak models the provider does not
 // serve — the bug this hook exists to prevent.
-async function fetchProviderCatalog(fetchId) {
-  const cached = catalogCache.get(fetchId);
+async function fetchProviderCatalog(fetchId, kindParam = "") {
+  const cacheKey = kindParam ? `${fetchId}:${kindParam}` : fetchId;
+  const cached = catalogCache.get(cacheKey);
   if (cached && Date.now() - cached.at < CATALOG_TTL_MS) return cached.entry;
   try {
-    const response = await fetch(`/api/providers/${encodeURIComponent(fetchId)}/models`, { cache: "no-store" });
+    const kindQuery = kindParam ? `?kind=${encodeURIComponent(kindParam)}` : "";
+    const response = await fetch(`/api/providers/${encodeURIComponent(fetchId)}/models${kindQuery}`, { cache: "no-store" });
     const data = await response.json().catch(() => null);
     if (!response.ok) return { ok: false, models: [] };
     const entry = { ok: true, models: normalizeModelRows(data.models) };
-    catalogCache.set(fetchId, { at: Date.now(), entry });
+    catalogCache.set(cacheKey, { at: Date.now(), entry });
     return entry;
   } catch {
     return { ok: false, models: [] };
@@ -73,7 +75,7 @@ async function fetchProviderCatalog(fetchId) {
 // /models route serves their real catalog for those ids. Without this the
 // picker had no live list for them and fell back to the static registry, which
 // is not the account's active set.
-function useLiveCatalogs(isOpen, activeProviders, noAuthProviderIds) {
+function useLiveCatalogs(isOpen, activeProviders, noAuthProviderIds, kindParam = "") {
   const [state, setState] = useState({ catalogs: {}, resolved: new Set() });
   // Provider -> id to ask the /models route about. Array order matters: the
   // provider page shows the first active connection's catalog, and sorting the
@@ -95,10 +97,12 @@ function useLiveCatalogs(isOpen, activeProviders, noAuthProviderIds) {
   // fetch + setState, which re-rendered the parent again — a fetch loop against
   // real upstreams. The signature is the identity that actually matters, and it
   // keeps the provider order (the first active connection wins), so it is also
-  // the thing the effect parses.
+  // the thing the effect parses. The decisive kind keeps systemone reads on
+  // their own cache key (`connId:systemone`) so they never collide with the
+  // provider page's LLM catalog.
   const signature = useMemo(
-    () => targets.map(([providerId, fetchId]) => `${providerId}=${fetchId}`).join("|"),
-    [targets],
+    () => targets.map(([providerId, fetchId]) => `${providerId}=${fetchId}=${kindParam}`).join("|"),
+    [targets, kindParam],
   );
 
   useEffect(() => {
@@ -108,12 +112,13 @@ function useLiveCatalogs(isOpen, activeProviders, noAuthProviderIds) {
     if (!isOpen) return undefined;
     if (!signature) return undefined;
     const pairs = signature.split("|").map((part) => {
-      const eq = part.indexOf("=");
-      return [part.slice(0, eq), part.slice(eq + 1)];
+      const first = part.indexOf("=");
+      const second = part.indexOf("=", first + 1);
+      return [part.slice(0, first), part.slice(first + 1, second), part.slice(second + 1)];
     });
     let cancelled = false;
     Promise.all(
-      pairs.map(async ([providerId, fetchId]) => [providerId, await fetchProviderCatalog(fetchId)])
+      pairs.map(async ([providerId, fetchId, kind]) => [providerId, await fetchProviderCatalog(fetchId, kind)])
     )
       .then((entries) => {
         if (cancelled) return;
@@ -256,6 +261,7 @@ export default function ModelSelectModal({
     isOpen,
     filteredActiveProviders,
     noAuthProviderIds,
+    kindFilter === "systemone" ? "systemone" : "",
   );
 
   const fetchCombos = async () => {
@@ -641,12 +647,21 @@ export default function ModelSelectModal({
   // Parse search query into structured query (regex, positive tokens, negative tokens)
   const parsedQuery = useMemo(() => parseSearchQuery(searchQuery), [searchQuery]);
 
-  // Filter combos by search query (and hide combos when kindFilter is set — combos are LLM-only by design)
+  // Filter combos by search query. Combos are LLM-only by design — except for
+  // the System One picker, which also accepts kind="systemone" combos so a
+  // System One router/combo can fall back across its members. Member pickers
+  // pass hideCombos: nested combos are not expanded by media handlers.
   const filteredCombos = useMemo(() => {
+    if (hideCombos) return [];
+    if (kindFilter === "systemone") {
+      const systemoneCombos = combos.filter((c) => c.kind === "systemone");
+      if (parsedQuery.isEmpty) return systemoneCombos;
+      return systemoneCombos.filter((c) => matchesSearch(c.name, parsedQuery));
+    }
     if (kindFilter || capFilter) return [];
     if (parsedQuery.isEmpty) return combos;
     return combos.filter(c => matchesSearch(c.name, parsedQuery));
-  }, [combos, parsedQuery, kindFilter, capFilter]);
+  }, [combos, parsedQuery, kindFilter, capFilter, hideCombos]);
 
   // Sort models alphabetically, with added models floated to top. Upstream rows are
   // not uniform — a raw `{id, object}` row has no `name`, and `a.name.localeCompare`

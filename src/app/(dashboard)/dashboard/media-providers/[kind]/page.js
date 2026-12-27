@@ -3,14 +3,14 @@
 import { useParams, notFound, useRouter } from "next/navigation";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Card, Badge, Button, Toggle, AddCustomEmbeddingModal } from "@/shared/components";
+import { Card, Badge, Button, Toggle, AddCustomEmbeddingModal, ModelSelectModal } from "@/shared/components";
 import ProviderIcon from "@/shared/components/ProviderIcon";
 import { MEDIA_PROVIDER_KINDS, AI_PROVIDERS, getProvidersByKind } from "@/shared/constants/providers";
 
-// Kinds that support combos (currently disabled for image/tts — temporarily hidden).
-// webSearch/webFetch handled by /web page.
-const COMBO_KINDS = new Set([]);
-const COMBO_BASE_NAMES = { image: "image-combo", tts: "tts-combo" };
+// Kinds that support combos. System One combos route /v1/systemone by combo
+// name with fallback across System One providers; other media kinds stay off.
+const COMBO_KINDS = new Set(["systemone"]);
+const COMBO_BASE_NAMES = { image: "image-combo", tts: "tts-combo", systemone: "systemone-combo" };
 
 // T Router: per-connection status math moved server-side (?summary=1).
 
@@ -136,6 +136,9 @@ export default function MediaProviderKindPage() {
   const [customNodes, setCustomNodes] = useState([]);
   const [combos, setCombos] = useState([]);
   const [showAddCustomEmbedding, setShowAddCustomEmbedding] = useState(false);
+  const [systemoneRouterModel, setSystemoneRouterModel] = useState("");
+  const [showRouterPicker, setShowRouterPicker] = useState(false);
+  const [activeConnections, setActiveConnections] = useState([]);
 
   // webSearch/webFetch listing pages are merged into /web
   useEffect(() => {
@@ -166,7 +169,27 @@ export default function MediaProviderKindPage() {
         .then((d) => setCombos(d.combos || []))
         .catch(() => {});
     }
-  }, [isEmbedding, supportsCombo, kindConfig]);
+    if (kind === "systemone") {
+      fetch("/api/settings", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : {}))
+        .then((d) => setSystemoneRouterModel(d.systemoneRouterModel || ""))
+        .catch(() => {});
+      fetch("/api/providers?lite=1", { cache: "no-store" })
+        .then((r) => r.json())
+        .then((d) => setActiveConnections((d.connections || []).filter((c) => c.isActive !== false)))
+        .catch(() => {});
+    }
+  }, [isEmbedding, supportsCombo, kindConfig, kind]);
+
+  const saveSystemoneRouterModel = async (value) => {
+    setSystemoneRouterModel(value);
+    setShowRouterPicker(false);
+    await fetch("/api/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ systemoneRouterModel: value }),
+    }).catch(() => {});
+  };
 
   if (!kindConfig) return notFound();
 
@@ -238,6 +261,35 @@ export default function MediaProviderKindPage() {
 
   return (
     <div className="flex flex-col gap-6">
+      {kind === "systemone" && (
+        <Card>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-lg font-semibold">System One Router</h2>
+              <p className="text-xs text-text-muted mt-0.5">
+                Default System One model (or System One combo) used by Smart Router combos that do not set their own router.
+                Pick a System One combo to fall back across multiple System One providers when the router fails.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => setShowRouterPicker(true)}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-dashed border-primary/40 px-3 py-1.5 font-mono text-xs text-primary hover:border-primary hover:bg-primary/5 transition-colors"
+                title="Pick the System One model or combo that decides model routing"
+              >
+                <span className="material-symbols-outlined text-[15px]">psychology</span>
+                <span className="truncate">{systemoneRouterModel || "Auto — oc/jev-1.13-free"}</span>
+              </button>
+              {systemoneRouterModel && (
+                <Button size="sm" variant="outline" icon="restart_alt" onClick={() => saveSystemoneRouterModel("")}>
+                  Reset
+                </Button>
+              )}
+            </div>
+          </div>
+        </Card>
+      )}
+
       {(isEmbedding || supportsCombo) && (
         <div className="flex items-center justify-end gap-2">
           {supportsCombo && (
@@ -291,6 +343,19 @@ export default function MediaProviderKindPage() {
             setCustomNodes((prev) => [...prev, node]);
             setShowAddCustomEmbedding(false);
           }}
+        />
+      )}
+
+      {showRouterPicker && (
+        <ModelSelectModal
+          isOpen={showRouterPicker}
+          onClose={() => setShowRouterPicker(false)}
+          onSelect={(m) => saveSystemoneRouterModel(m?.value || m?.name || m || "")}
+          activeProviders={activeConnections}
+          title="Select System One Router Model"
+          kindFilter="systemone"
+          addedModelValues={systemoneRouterModel ? [systemoneRouterModel] : []}
+          closeOnSelect={true}
         />
       )}
     </div>

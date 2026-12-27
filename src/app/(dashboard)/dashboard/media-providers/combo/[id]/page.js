@@ -22,6 +22,7 @@ const KIND_LABELS = {
   webFetch: "Web Fetch",
   image: "Text to Image",
   tts: "Text To Speech",
+  systemone: "System One",
 };
 
 const EXAMPLE_PATHS = {
@@ -29,6 +30,7 @@ const EXAMPLE_PATHS = {
   webFetch: "/v1/web/fetch",
   image: "/v1/images/generations",
   tts: "/v1/audio/speech",
+  systemone: "/v1/systemone",
 };
 
 const EXAMPLE_BODIES = {
@@ -36,6 +38,13 @@ const EXAMPLE_BODIES = {
   webFetch: (n) => ({ model: n, url: "https://example.com", format: "markdown" }),
   image: (n) => ({ model: n, prompt: "A cute cat playing piano", n: 1, size: "1024x1024" }),
   tts: (n) => ({ model: n, input: "Hello, this is a test.", voice: "alloy" }),
+  systemone: (n) => ({
+    model: n,
+    state: "Customer: I was charged twice for my order this morning.",
+    questions: {
+      is_urgent: { type: "noul", instructions: "Does this request require urgent attention?" },
+    },
+  }),
 };
 
 // Map combo.kind → listing route to go back to
@@ -179,9 +188,19 @@ export default function ComboDetailPage() {
     try {
       const path = EXAMPLE_PATHS[combo.kind];
       const body = EXAMPLE_BODIES[combo.kind](combo.name);
-      const headers = { "Content-Type": "application/json" };
-      if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
-      const res = await fetch(`/api${path}`, { method: "POST", headers, body: JSON.stringify(body) });
+      let res;
+      if (combo.kind === "systemone") {
+        // Server-side example proxy: router keys are hashed at rest.
+        res = await fetch("/api/systemone/example", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ body }),
+        });
+      } else {
+        const headers = { "Content-Type": "application/json" };
+        if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+        res = await fetch(`/api${path}`, { method: "POST", headers, body: JSON.stringify(body) });
+      }
       const latencyMs = Date.now() - start;
       if (!res.ok) {
         const d = await res.json().catch(() => ({}));
@@ -403,6 +422,7 @@ export default function ComboDetailPage() {
           modelAliases={modelAliases}
           title={`Add ${kindLabel} Model`}
           kindFilter={combo.kind}
+          hideCombos
           addedModelValues={providers}
           closeOnSelect={false}
         />

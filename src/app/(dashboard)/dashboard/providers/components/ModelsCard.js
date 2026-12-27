@@ -6,7 +6,7 @@ import { useState, useCallback, useEffect } from "react";
 import PropTypes from "prop-types";
 import { Card, Button, Modal } from "@/shared/components";
 import { getModelsByProviderId, getModelKind } from "@/shared/constants/models";
-import { getProviderAlias } from "@/shared/constants/providers";
+import { getProviderAlias, resolveProviderId } from "@/shared/constants/providers";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 
 // ── ModelRow ───────────────────────────────────────────────────
@@ -118,9 +118,42 @@ export default function ModelsCard({ providerId, kindFilter, providerAliasOverri
   const [testingModelId, setTestingModelId] = useState(null);
   const [testError, setTestError] = useState("");
   const [showAddCustomModel, setShowAddCustomModel] = useState(false);
+  const [liveModels, setLiveModels] = useState([]);
+  const [loadingLive, setLoadingLive] = useState(false);
+  const [liveWarning, setLiveWarning] = useState("");
 
   const providerAlias = providerAliasOverride || getProviderAlias(providerId);
   const effectiveType = kindFilter || "llm";
+
+  const handleLoadLiveModels = async () => {
+    if (loadingLive) return;
+    setLoadingLive(true);
+    setLiveWarning("");
+    try {
+      // Resolve the first active connection of this provider (or the provider id
+      // for no-auth providers) — the catalog lives per connection.
+      let targetId = resolveProviderId(providerId);
+      const connRes = await fetch(`/api/providers?provider=${encodeURIComponent(providerId)}&lite=1`, { cache: "no-store" });
+      if (connRes.ok) {
+        const connData = await connRes.json();
+        const active = (connData.connections || []).find((c) => c.provider === providerId && c.isActive !== false);
+        if (active?.id) targetId = active.id;
+      }
+      const res = await fetch(`/api/providers/${encodeURIComponent(targetId)}/models?refresh=1&kind=${encodeURIComponent(effectiveType)}`, { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok) {
+        setLiveWarning(data.error || "Failed to fetch models");
+        return;
+      }
+      const rows = (data.models || []).filter((m) => !kindFilter || getModelKind(m) === kindFilter);
+      setLiveModels(rows);
+      if (data.warning) setLiveWarning(data.warning);
+    } catch (e) {
+      setLiveWarning(e.message || "Failed to fetch models");
+    } finally {
+      setLoadingLive(false);
+    }
+  };
 
   const fetchData = useCallback(async () => {
     try {
@@ -215,7 +248,15 @@ export default function ModelsCard({ providerId, kindFilter, providerAliasOverri
       && !builtInModels.some((b) => b.id === m.id)
   );
 
-  const displayModels = applyQoderModelNames(builtInModels, customModels, providerAlias);
+  const liveKindModels = liveModels.filter((m) => !kindFilter || getModelKind(m) === kindFilter);
+  const displayModels = applyQoderModelNames(
+    [
+      ...builtInModels,
+      ...liveKindModels.filter((m) => !builtInModels.some((b) => b.id === m.id)),
+    ],
+    customModels,
+    providerAlias
+  );
 
   return (
     <>
@@ -224,6 +265,7 @@ export default function ModelsCard({ providerId, kindFilter, providerAliasOverri
           <h2 className="text-lg font-semibold">Models{kindFilter ? ` — ${kindFilter.toUpperCase()}` : ""}</h2>
         </div>
         {testError && <p className="text-xs text-red-500 mb-3 break-words">{testError}</p>}
+        {liveWarning && <p className="text-xs text-amber-500 mb-3 break-words">{liveWarning}</p>}
 
         <div className="flex flex-wrap gap-3">
           {displayModels.map((model) => {
@@ -263,6 +305,19 @@ export default function ModelsCard({ providerId, kindFilter, providerAliasOverri
             />
           ))}
 
+          {kindFilter === "systemone" && (
+            <button
+              onClick={handleLoadLiveModels}
+              disabled={loadingLive}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-black/15 dark:border-white/15 text-xs text-text-muted hover:text-primary hover:border-primary/40 transition-colors disabled:opacity-50"
+              title="Fetch the System One models this provider serves"
+            >
+              <span className="material-symbols-outlined text-sm" style={loadingLive ? { animation: "spin 1s linear infinite" } : undefined}>
+                {loadingLive ? "progress_activity" : "cloud_download"}
+              </span>
+              {loadingLive ? "Loading..." : "Load models from provider"}
+            </button>
+          )}
           <button
             onClick={() => setShowAddCustomModel(true)}
             className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-black/15 dark:border-white/15 text-xs text-text-muted hover:text-primary hover:border-primary/40 transition-colors"

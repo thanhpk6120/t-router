@@ -6,10 +6,11 @@ import {
   isValidApiKey,
 } from "../services/auth.js";
 import { resolveComboMemberAttemptCap, createAttemptLimiter, accountExhaustedResponse } from "../services/memberFailover.js";
-import { getSettings, getCustomModels } from "@/lib/localDb";
+import { getComboByName, getSettings, getCustomModels } from "@/lib/localDb";
 import { getModelInfo } from "../services/model.js";
-import { getKeyAccessContext, enforceKeyAccessResolved } from "../services/keyAccess.js";
+import { getKeyAccessContext, enforceKeyAccess } from "../services/keyAccess.js";
 import { handleSystemoneCore, validateSystemonePayload } from "open-sse/handlers/systemoneCore.js";
+import { handleComboChat } from "open-sse/services/combo.js";
 import REGISTRY from "open-sse/providers/registry/index.js";
 import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
@@ -77,6 +78,39 @@ async function handleSystemoneImpl(request, requestId = null) {
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing required field: state");
   }
 
+  const preferredConnectionId = request.headers.get("x-connection-id") || null;
+  const ctx = { apiKey, settings, preferredConnectionId, endpoint: url.pathname, request, requestId };
+
+  // Per-key access control: requested target, before combo expansion/credential lookup.
+  const keyAccessDenied = await enforceKeyAccess(await getKeyAccessContext(request), modelStr);
+  if (keyAccessDenied) return keyAccessDenied;
+
+  // Combo expansion: a kind="systemone" combo name routes through its members
+  // with the same fallback/round-robin strategies as other media kinds.
+  if (!modelStr.includes("/")) {
+    const combo = await getComboByName(modelStr).catch(() => null);
+    if (combo && combo.kind === "systemone" && Array.isArray(combo.models) && combo.models.length > 0) {
+      const comboStrategies = settings.comboStrategies || {};
+      const comboStrategy = comboStrategies[modelStr]?.fallbackStrategy || settings.comboStrategy || "fallback";
+      const comboStickyLimit = settings.comboStickyRoundRobinLimit;
+      log.info("SYSTEMONE", `Combo "${modelStr}" with ${combo.models.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
+      return handleComboChat({
+        body,
+        models: combo.models,
+        handleSingleModel: (b, m) => handleSingleSystemone(b, m, ctx),
+        log,
+        comboName: modelStr,
+        comboStrategy,
+        comboStickyLimit,
+        signal: request.signal,
+      });
+    }
+  }
+
+  return handleSingleSystemone(body, modelStr, ctx);
+}
+
+async function handleSingleSystemone(body, modelStr, { apiKey, settings, preferredConnectionId, endpoint, request, requestId } = {}) {
   const modelInfo = await getModelInfo(modelStr);
   if (!modelInfo.provider) {
     log.warn("SYSTEMONE", "Invalid model format", { model: modelStr });
@@ -105,10 +139,6 @@ async function handleSystemoneImpl(request, requestId = null) {
     return errorResponse(HTTP_STATUS.BAD_REQUEST, payloadError);
   }
 
-  // Per-key access control: checked before any credential lookup.
-  const keyAccessDenied = await enforceKeyAccessResolved(await getKeyAccessContext(request), modelStr, provider, model);
-  if (keyAccessDenied) return keyAccessDenied;
-
   if (modelStr !== `${provider}/${model}`) {
     log.info("ROUTING", `${modelStr} → ${provider}/${model}`);
   } else {
@@ -126,7 +156,7 @@ async function handleSystemoneImpl(request, requestId = null) {
   const attemptLimiter = createAttemptLimiter(resolveComboMemberAttemptCap(settings, provider, model));
 
   while (true) {
-    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model);
+    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { preferredConnectionId });
 
     // All accounts unavailable
     if (!credentials || credentials.allRateLimited) {
@@ -162,7 +192,7 @@ async function handleSystemoneImpl(request, requestId = null) {
           model,
           connectionId: credentials.connectionId,
           apiKey,
-          endpoint: url.pathname,
+          endpoint,
           ...clientMetaFromRequest(request),
           tokens: {
             ...result.usage,
@@ -177,7 +207,7 @@ async function handleSystemoneImpl(request, requestId = null) {
         // visible in usage history; it moves no quota (no figure to count).
         recordModalityUsage({
           provider, model, connectionId: credentials.connectionId, apiKey,
-          endpoint: url.pathname, requestId,
+          endpoint, requestId,
           clientMeta: clientMetaFromRequest(request),
           meta: { accrual: "request-only", reason: "provider reports no token usage" },
         });

@@ -8,6 +8,7 @@ import { ANTIGRAVITY_IDE_USER_AGENT } from "open-sse/providers/shared.js";
 import { GOOGLE_AI_PLAN_USER_AGENT } from "open-sse/providers/registry/google-ai-plan.js";
 import { probeBedrockCredentials } from "open-sse/executors/bedrock.js";
 import { resolveOllamaLocalHost, PROVIDERS } from "open-sse/config/providers.js";
+import { isSystemoneOnlyProvider, resolveSystemoneModelsUrl } from "open-sse/services/systemoneModels.js";
 import { createKimiApiKeyProbe, isKimiApiKeyAccepted } from "open-sse/services/kimi.js";
 import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 import { buildKiroIdentityHeaders } from "open-sse/shared/kiroIdentity.js";
@@ -655,6 +656,19 @@ async function testApiKeyConnection(connection, effectiveProxy = null) {
   }
 
   try {
+    // System One-only providers (v1m, nace) have no chat probe in this switch:
+    // verify the key against their System One catalog endpoint instead.
+    if (isSystemoneOnlyProvider(connection.provider)) {
+      const url = resolveSystemoneModelsUrl(connection.provider, connection.providerSpecificData?.baseUrl);
+      if (!url) return { valid: false, error: "Missing System One models endpoint" };
+      const res = await fetchWithConnectionProxy(url, {
+        headers: { Authorization: `Bearer ${connection.apiKey}`, Accept: "application/json" },
+      }, effectiveProxy);
+      if (res.ok) return { valid: true, error: null };
+      if (res.status === 401 || res.status === 403) return { valid: false, error: "Invalid API key" };
+      return { valid: false, error: `API returned ${res.status}` };
+    }
+
     switch (connection.provider) {
       case "commandcode": {
         const res = await fetchWithConnectionProxy(

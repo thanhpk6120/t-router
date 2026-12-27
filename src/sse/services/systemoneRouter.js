@@ -1,3 +1,4 @@
+import { getComboByName } from "@/lib/localDb";
 import { getModelInfo } from "../services/model.js";
 import { getProviderCredentials } from "../services/auth.js";
 import { checkAndRefreshToken } from "../services/tokenRefresh.js";
@@ -48,10 +49,37 @@ export async function resolveSmartChoice({
   const criteria = buildChoiceCriteria(models);
   if (Object.keys(criteria).length === 0) return null;
 
+  // A router model may be a System One combo: try its members in order so a
+  // failed/timed-out router falls back to the next System One model. Each
+  // candidate gets its own timeout — a first-member timeout must not consume
+  // the whole budget and skip the fallback members.
+  const candidates = await resolveRouterCandidates(targetModel);
+  for (const candidate of candidates) {
+    const route = await evaluateRouterCandidate(candidate, { state, criteria, log, timeoutMs });
+    if (route) return route;
+  }
+  return null;
+}
+
+async function resolveRouterCandidates(targetModel) {
+  if (typeof targetModel !== "string" || !targetModel || targetModel.includes("/")) return [targetModel];
+  const combo = await getComboByName(targetModel).catch(() => null);
+  if (
+    combo
+    && (!combo.kind || combo.kind === "systemone")
+    && Array.isArray(combo.models)
+    && combo.models.length > 0
+  ) {
+    return combo.models;
+  }
+  return [targetModel];
+}
+
+async function evaluateRouterCandidate(candidate, { state, criteria, log, timeoutMs }) {
   try {
-    const modelInfo = await getModelInfo(targetModel);
+    const modelInfo = await getModelInfo(candidate);
     if (!modelInfo?.provider) {
-      log?.warn?.("COMBO", `smart-router: unrecognized router model "${targetModel}"`);
+      log?.warn?.("COMBO", `smart-router: unrecognized router model "${candidate}"`);
       return null;
     }
 
@@ -108,20 +136,20 @@ export async function resolveSmartChoice({
     }
 
     if (!result?.success || !result.response) {
-      log?.warn?.("COMBO", `smart-router: evaluation failed (${result?.status || "error"})`);
+      log?.warn?.("COMBO", `smart-router: evaluation failed for "${candidate}" (${result?.status || "error"})`);
       return null;
     }
 
     const json = await result.response.json();
     const route = parseSystemOneRouteAnswer(json);
     if (!route || !route.choice) {
-      log?.warn?.("COMBO", "smart-router: response missing valid route choice");
+      log?.warn?.("COMBO", `smart-router: response missing valid route choice from "${candidate}"`);
       return null;
     }
 
     return route;
   } catch (err) {
-    log?.warn?.("COMBO", `smart-router: evaluation aborted (${err?.message || String(err)})`);
+    log?.warn?.("COMBO", `smart-router: evaluation aborted for "${candidate}" (${err?.message || String(err)})`);
     return null;
   }
 }

@@ -78,6 +78,8 @@ export default function CombosPage() {
   const [activeProviders, setActiveProviders] = useState([]);
   const [providerNodes, setProviderNodes] = useState([]);
   const [comboStrategies, setComboStrategies] = useState({});
+  const [defaultRouterModel, setDefaultRouterModel] = useState("");
+  const [knownComboNames, setKnownComboNames] = useState(() => new Set());
   const [comboMemberPins, setComboMemberPins] = useState({});
   const [capacityAdapter, setCapacityAdapter] = useState(EMPTY_CAPACITY_ADAPTER);
   const { getCaps } = useModelCaps();
@@ -176,11 +178,16 @@ export default function CombosPage() {
       const settingsData = settingsRes.ok ? await settingsRes.json() : {};
 
       // Only LLM combos here - webSearch/webFetch combos belong to media-providers/web
-      if (combosRes.ok) setCombos((combosData.combos || []).filter(c => !c.kind || c.kind === "llm"));
+      if (combosRes.ok) {
+        const allCombos = combosData.combos || [];
+        setKnownComboNames(new Set(allCombos.map((c) => c.name)));
+        setCombos(allCombos.filter(c => !c.kind || c.kind === "llm"));
+      }
       if (providersRes.ok) {
         setActiveProviders((providersData.connections || []).filter((c) => c.isActive !== false));
       }
       setComboStrategies(settingsData.comboStrategies || {});
+      setDefaultRouterModel(settingsData.systemoneRouterModel || "");
       setComboMemberPins(settingsData.comboMemberPins || {});
       const rawAdapter = settingsData.capacityAdapter || {};
       const normalized = { ...rawAdapter };
@@ -753,6 +760,8 @@ export default function CombosPage() {
                       onTest={() => handleTestCombo(combo)}
                       testing={testingCombo === combo.name}
                       strategy={comboStrategies[combo.name] || {}}
+                      defaultRouterModel={defaultRouterModel}
+                      knownComboNames={knownComboNames}
                       onSetStrategy={(patch) => handleSetComboStrategy(combo.name, patch)}
                       selected={selectedIds.includes(combo.id)}
                       onToggleSelect={() => toggleSelect(combo.id)}
@@ -837,10 +846,15 @@ const fmtK = (n) => {
   return `${Math.round(n / 1000)}k`;
 };
 
-function getRouterModelStatus(routerModel, activeProviderIds) {
+function getRouterModelStatus(routerModel, activeProviderIds, comboByName = {}, knownComboNames = null) {
   const effectiveModel = (typeof routerModel === "string" && routerModel.trim())
     ? routerModel.trim()
     : "oc/jev-1.13-free";
+  if (!effectiveModel.includes("/")) {
+    if (comboByName[effectiveModel] !== undefined || knownComboNames?.has?.(effectiveModel)) {
+      return { ready: true, label: "Combo", providerId: null };
+    }
+  }
   const slashIdx = effectiveModel.indexOf("/");
   const prefix = slashIdx !== -1 ? effectiveModel.slice(0, slashIdx) : effectiveModel;
   const providerId = resolveProviderId(prefix);
@@ -948,7 +962,7 @@ function ComboTestModal({ result, onClose, prefixById = {} }) {
   );
 }
 
-function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], activeProviderIds = new Set(), prefixById = {}, copied, onCopy, onEdit, onDelete, onTest, testing = false, strategy = {}, onSetStrategy, selected = false, onToggleSelect, dragDisabled = false, dragDisabledTitle = "Drag disabled" }) {
+function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], activeProviderIds = new Set(), prefixById = {}, copied, onCopy, onEdit, onDelete, onTest, testing = false, strategy = {}, onSetStrategy, selected = false, onToggleSelect, dragDisabled = false, dragDisabledTitle = "Drag disabled", defaultRouterModel = "", knownComboNames = null }) {
   const [showJudgeSelect, setShowJudgeSelect] = useState(false);
   const [showAllModels, setShowAllModels] = useState(false);
   const visibleModels = showAllModels ? combo.models : combo.models.slice(0, 3);
@@ -957,6 +971,7 @@ function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], act
   const current = strategy.fallbackStrategy || "fallback";
   const judge = strategy.judgeModel || "";
   const routerModel = strategy.routerModel || "";
+  const effectiveRouterModel = routerModel || defaultRouterModel || "";
   const isFusion = current === "fusion";
   const isSmart = current === "smart";
   // The synced catalog is server-only, so resolving here would fall back to the
@@ -1076,7 +1091,7 @@ function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], act
             )}
             {/* Smart: System One router picker and policy modal trigger */}
             {isSmart && (() => {
-              const routerStatus = getRouterModelStatus(routerModel, activeProviderIds);
+              const routerStatus = getRouterModelStatus(effectiveRouterModel, activeProviderIds, comboByName, knownComboNames);
               const policyLabel = getPolicyBadgeLabel(strategy);
               return (
                 <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
@@ -1087,7 +1102,7 @@ function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], act
                     title="Pick the System One model that decides model routing"
                   >
                     <span className="material-symbols-outlined text-[13px]">psychology</span>
-                    <span className="truncate">{routerModel || "Auto — oc/jev-1.13-free"}</span>
+                    <span className="truncate">{effectiveRouterModel || "Auto — oc/jev-1.13-free"}</span>
                   </button>
                   {routerStatus.ready ? (
                     <Badge variant="success" size="sm" dot>{routerStatus.label}</Badge>
@@ -1095,9 +1110,9 @@ function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], act
                     <span className="inline-flex items-center gap-1">
                       <Badge variant="error" size="sm" dot>{routerStatus.label}</Badge>
                       <Link
-                        href={`/dashboard/media-providers/systemone/${routerStatus.providerId}`}
+                        href={`/dashboard/media-providers/systemone${routerStatus.providerId ? `/${routerStatus.providerId}` : ""}`}
                         className="text-[10px] text-primary hover:underline font-medium"
-                        title="Configure in Media Providers"
+                        title="Configure in System One"
                       >
                         Configure
                       </Link>
@@ -1202,7 +1217,7 @@ function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], act
           activeProviders={activeProviders}
           title="Select System One Router Model"
           kindFilter="systemone"
-          addedModelValues={routerModel ? [routerModel] : []}
+          addedModelValues={effectiveRouterModel ? [effectiveRouterModel] : []}
           closeOnSelect={true}
         />
       )}

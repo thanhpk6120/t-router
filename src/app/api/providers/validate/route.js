@@ -13,6 +13,26 @@ import {
   isNousApiKeyAccepted,
 } from "open-sse/services/nous.js";
 import { normalizeProviderId } from "@/lib/providerNormalization";
+import { isSystemoneOnlyProvider, resolveSystemoneModelsUrl } from "open-sse/services/systemoneModels.js";
+
+// Probe System One-only providers (v1m, nace) against their catalog endpoint.
+// Returns { valid, error }, or null to skip for providers handled elsewhere.
+async function probeSystemoneProvider(provider, apiKey, providerSpecificData) {
+  if (!isSystemoneOnlyProvider(provider)) return null;
+  const url = resolveSystemoneModelsUrl(provider, providerSpecificData?.baseUrl);
+  if (!url) return null;
+  try {
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) return { valid: true, error: null };
+    if (res.status === 401 || res.status === 403) return { valid: false, error: "Invalid API key" };
+    return { valid: false, error: `API returned ${res.status}` };
+  } catch (err) {
+    return { valid: false, error: err?.message || "Failed to reach provider" };
+  }
+}
 
 // Probe a webSearch/webFetch provider using its searchConfig/fetchConfig.
 // Returns true if API key is accepted (status !== 401 && !== 403).
@@ -257,6 +277,15 @@ export async function POST(request) {
         return NextResponse.json({
           valid: webResult,
           error: webResult ? null : "Invalid API key",
+        });
+      }
+
+      // Generic probe for System One-only providers (config-driven)
+      const systemoneResult = await probeSystemoneProvider(provider, apiKey, providerSpecificData);
+      if (systemoneResult !== null) {
+        return NextResponse.json({
+          valid: systemoneResult.valid,
+          error: systemoneResult.valid ? null : systemoneResult.error,
         });
       }
 

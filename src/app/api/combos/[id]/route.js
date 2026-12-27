@@ -56,12 +56,19 @@ export async function PUT(request, { params }) {
       }
     }
 
-    // Members must be a non-empty array when supplied (opt20 m2).
+    // Capture previous combo early: member/kind validation needs the stored kind.
+    const prev = await getComboById(id);
+
+    // Members must be a non-empty array when supplied (opt20 m2) — except
+    // media-kind combos (systemone/image/tts/...), which may be emptied on
+    // their detail page the same way POST allows creating them empty.
     if (body.models !== undefined) {
       if (!Array.isArray(body.models)) {
         return NextResponse.json({ error: "models must be an array" }, { status: 400 });
       }
-      if (body.models.length === 0) {
+      const effectiveKind = body.kind !== undefined ? body.kind : prev?.kind;
+      const isMediaKind = typeof effectiveKind === "string" && effectiveKind.length > 0 && effectiveKind !== "llm";
+      if (body.models.length === 0 && !isMediaKind) {
         return NextResponse.json({ error: "At least one member is required" }, { status: 400 });
       }
     }
@@ -87,8 +94,6 @@ export async function PUT(request, { params }) {
       }
     }
     
-    // Capture previous name to invalidate rotation state on rename
-    const prev = await getComboById(id);
     // Context-window mode (rival-ref sweep 2026-11-19): a partial update
     // (mode only, or value only) resolves against the stored combo, so
     // changing the mode alone never drops the custom value and vice versa.
