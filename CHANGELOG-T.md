@@ -5,6 +5,14 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.6.3-pro.40-t.5 (2026-12-27)
+
+- Added System One configuration in Media Providers → System One: a **System One Router** card saves the default System One model/combo for Smart Router combos (`settings.systemoneRouterModel`), and System One combos (`kind="systemone"`) can be created and managed from the same page.
+- Added System One combo fallback: `/v1/systemone` expands a `kind="systemone"` combo via the shared combo dispatcher (fallback/round-robin), honors `x-connection-id` account pinning, and enforces per-key access before combo/credential lookup. Smart Router can use a System One model or System One combo as `routerModel`, trying combo members in order with a per-member timeout.
+- Fixed the System One Example test: router API keys are hashed at rest so the dashboard could not send a usable key—added a throttled server-side `/api/systemone/example` runner (internal token or pasted key), made the API key field editable, and load the provider's connections from `/api/providers?provider=…&lite=1` so System One-only providers (v1m, nace) are selectable.
+- Added live System One model loading: `/api/providers/[id]/models?kind=systemone` resolves the provider's catalog endpoint (`modelsUrl` for v1m/nace/ollama, `modelsFetcher`, or derived URL; saved host override respected), tags rows as `kind:"systemone"`, keeps a separate `:systemone` loaded-models cache key, and falls back to the built-in catalog; ModelsCard gained a **Load models from provider** button and the pickers read the same kind-aware catalog. Connection validate/test now probe System One-only providers against their catalog endpoint.
+- Allowed empty member lists for media-kind combos on `PUT /api/combos/[id]` (parity with `POST`), and hid nested combos from media combo member pickers.
+
 ## 0.6.3-pro.40-t.4 (2026-12-23)
 
 - Fixed the provider detail page hiding the loaded catalog for no-auth providers (OpenCode Free, etc.): the live-catalog effect only fetched `/api/providers/<connectionId>/models`, but no-auth providers own no connection row, so `liveModels` stayed empty and "Available Models" showed only custom model rows. The page now falls back to `/api/providers/<providerId>/models` for no-auth free providers, matching `/v1/models` and the model picker.
