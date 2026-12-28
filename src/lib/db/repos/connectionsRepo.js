@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { getAdapter } from "../driver.js";
-import { isPlainObject, parseJsonObject, stringifyJson } from "../helpers/jsonCol.js";
+import { isPlainObject, parseJson, parseJsonObject, stringifyJson } from "../helpers/jsonCol.js";
 import { encryptSensitiveFields, decryptSensitiveFields } from "@/lib/atRestCrypto.js";
 import { invalidateModelsListCache } from "../../../sse/services/modelsListCache.js";
 

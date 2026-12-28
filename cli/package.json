@@ -1,6 +1,6 @@
 {
   "name": "t-router-proxy",
-  "version": "0.6.5-pro.43-t.1",
+  "version": "0.6.5-pro.43-t.2",
   "description": "T Router CLI - Start and manage the T Router server",
   "bin": {
     "t-router": "cli.js",

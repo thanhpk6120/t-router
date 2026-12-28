@@ -5,6 +5,13 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+---
+
+## 0.6.5-pro.43-t.2 (2026-12-28)
+
+- Fixed a missing `parseJson` import in `connectionsRepo.readProviderCatalogs` that made `/api/providers` and `/v1/models` fail whenever saved provider catalogs existed.
+- Bundled `next/dist/lib/metadata` into the CLI app explicitly; Next.js 16.5.3 standalone tracing can omit it, breaking startup from a locally built CLI bundle.
+
 ## 0.6.5-pro.43-t.1 (2026-12-28)
 
 - Synced upstream **9router** `0.6.5` and **9router-pro** `0.5.109-pro.43` (selected fixes on top of the `pro.40` baseline):

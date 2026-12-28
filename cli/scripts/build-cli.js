@@ -319,6 +319,22 @@ function buildCliPackage() {
   // the bundle's node_modules or every importer throws MODULE_NOT_FOUND at runtime. Output
   // tracing normally copies it; this is the same belt-and-braces guard used for sql.js.
   ensureModuleInBundle("open");
+  // Next.js 16.5.3 standalone NFT tracing omits `next/dist/lib/metadata`, yet
+  // `next/dist/server/lib/router-utils/filesystem.js` requires `get-metadata-route`
+  // and `is-metadata-route` at startup. Copy it explicitly if missing.
+  const nextMetadataDest = path.join(cliAppDir, "node_modules", "next", "dist", "lib", "metadata");
+  if (!fs.existsSync(nextMetadataDest)) {
+    const nextMetadataSrc = [
+      path.join(appDir, "node_modules", "next", "dist", "lib", "metadata"),
+      path.join(rootDir, "node_modules", "next", "dist", "lib", "metadata"),
+    ].find((p) => fs.existsSync(p));
+    if (nextMetadataSrc) {
+      copyRecursive(nextMetadataSrc, nextMetadataDest);
+      console.log("✅ Bundled next/dist/lib/metadata");
+    } else {
+      console.warn("⚠️  next/dist/lib/metadata not found locally");
+    }
+  }
   const betterDir = path.join(cliAppDir, "node_modules", "better-sqlite3");
   if (fs.existsSync(betterDir)) {
     fs.rmSync(betterDir, { recursive: true, force: true });
