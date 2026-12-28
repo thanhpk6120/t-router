@@ -22,30 +22,40 @@ async function getFullStatsCached() {
 // pending from SSE messages, so "update" and "pending" events push just
 // those fields (built from getActiveRequests, no stats recompute). The full
 // stats object is sent once on connect and refreshed on a slow interval.
-export async function GET() {
+export async function GET(request) {
+  const signal = request?.signal;
   const encoder = new TextEncoder();
-  const state = { closed: false, keepalive: null, refresh: null, cachedStats: null, cleanup: null };
+  const state = { closed: false, keepalive: null, refresh: null, onAbort: null, cachedStats: null, cleanup: null };
 
   const stream = new ReadableStream({
     async start(controller) {
       const enqueue = (obj) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
 
-      state.cleanup = () => {
+      const cleanup = () => {
         if (state.closed) return;
         state.closed = true;
+        signal?.removeEventListener("abort", state.onAbort);
         statsEmitter.off("update", sendLight);
         statsEmitter.off("pending", sendLight);
         clearInterval(state.keepalive);
         clearInterval(state.refresh);
+      };
+      state.cleanup = cleanup;
+
+      const fail = (error) => {
+        if (state.closed) return;
+        cleanup();
+        controller.error(error);
       };
 
       const sendFull = async () => {
         if (state.closed) return;
         try {
           state.cachedStats = await getFullStatsCached();
+          if (state.closed) return;
           enqueue(state.cachedStats);
-        } catch {
-          state.cleanup();
+        } catch (error) {
+          fail(error);
         }
       };
 
@@ -53,13 +63,24 @@ export async function GET() {
         if (state.closed || !state.cachedStats) return;
         try {
           const { activeRequests, recentRequests, errorProvider } = await getActiveRequests();
+          if (state.closed) return;
           enqueue({ activeRequests, recentRequests, errorProvider, pending: state.cachedStats.pending });
-        } catch {
-          state.cleanup();
+        } catch (error) {
+          fail(error);
         }
       };
 
+      // Next.js can signal a disconnect without calling the stream's cancel().
+      state.onAbort = () => {
+        if (state.closed) return;
+        cleanup();
+        try { controller.close(); } catch {}
+      };
+      if (signal?.aborted) return state.onAbort();
+      signal?.addEventListener("abort", state.onAbort, { once: true });
+
       await sendFull();
+      if (state.closed) return;
 
       statsEmitter.on("update", sendLight);
       statsEmitter.on("pending", sendLight);
@@ -70,8 +91,8 @@ export async function GET() {
         if (state.closed) { clearInterval(state.keepalive); return; }
         try {
           controller.enqueue(encoder.encode(": ping\n\n"));
-        } catch {
-          state.cleanup();
+        } catch (error) {
+          fail(error);
         }
       }, 25000);
     },

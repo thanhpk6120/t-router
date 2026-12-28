@@ -9,7 +9,7 @@ import {
 } from "../services/auth.js";
 import { handleAntigravityQuotaError, clearAntigravityStrikes } from "../services/antigravityQuota.js";
 import { resolveComboMemberAttemptCap } from "../services/memberFailover.js";
-import { dispatchCombo, createVariantHelpers, withBreakerSuccess } from "../services/comboDispatch.js";
+import { dispatchCombo, createVariantHelpers, withBreakerSuccess, memberCallArgs } from "../services/comboDispatch.js";
 import { getSettings, getApiKeyByKey, resolvePromptInjections, resolvePromptInjectionMeta, resolveVariantSampling, applyVariantSampling, resolveBriefLevel, recordRtkSavings, getInjectVariants, getProviderConnections, recordPromptInjectFire, classifyInjectStack, getInjectKeyModelPrompts, getComboByName, cleanEntry } from "@/lib/localDb";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
 import { parseAutoTarget, buildAutoCandidates, getLatencyByProviderCached, AUTO_EXPLORATION_SHARE } from "../services/autoRouting.js";
@@ -43,6 +43,22 @@ import { EMPTY_PEEK_DEADLINE_MS } from "open-sse/config/runtimeConfig.js";
 import { detectFormat } from "open-sse/services/provider.js";
 import { requestIdFromRequest, attachRequestId } from "../utils/requestId.js";
 import { getPreferredConnectionId, recordAffinity } from "@/lib/conversationAffinity.js";
+
+async function loadInjectVariants() {
+  try {
+    return (await getInjectVariants()) || {};
+  } catch {
+    return {};
+  }
+}
+
+async function fetchProviderConnections(...args) {
+  try {
+    return await getProviderConnections(...args);
+  } catch {
+    return null;
+  }
+}
 
 export async function handleChat(request, clientRawRequest = null) {
   // D6: one id for this client request. It rides on clientRawRequest
@@ -176,7 +192,7 @@ const CAPACITY_CONNECTIONS_TTL_MS = 10_000;
 async function getCapacityConnections() {
   const now = Date.now();
   if (now - capacityConnectionsCache.at < CAPACITY_CONNECTIONS_TTL_MS) return capacityConnectionsCache.data;
-  const data = await getProviderConnections().catch(() => []);
+  const data = (await fetchProviderConnections()) || [];
   capacityConnectionsCache = { at: now, data };
   return data;
 }
@@ -289,7 +305,7 @@ async function handleChatImpl(request, clientRawRequest = null, requestId = null
   // Auto-routing resolves to a ranked candidate list and falls back through
   // it in order, like a combo with strategy "fallback" (same member cap).
   if (autoIntent) {
-    const connections = await getProviderConnections().catch(() => []);
+    const connections = (await fetchProviderConnections()) || [];
     const disabled = await getDisabledModels().catch(() => ({}));
     const latencyByProvider = await getLatencyByProviderCached().catch(() => ({}));
     let candidates = buildAutoCandidates({ intent: autoIntent, connections, disabled, latencyByProvider, explorationShare: AUTO_EXPLORATION_SHARE });
@@ -307,7 +323,10 @@ async function handleChatImpl(request, clientRawRequest = null, requestId = null
     return handleComboChat({
       body,
       models: candidates,
-      handleSingleModel: withBreakerSuccess((b, m, sig) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, null, modelStr, resolveComboMemberAttemptCap(settings), sig || request?.signal)),
+      handleSingleModel: withBreakerSuccess((b, m, third, fourth) => {
+        const { signal } = memberCallArgs(third, fourth);
+        return handleSingleModelChat(b, m, clientRawRequest, request, apiKey, null, modelStr, resolveComboMemberAttemptCap(settings), signal || request?.signal);
+      }),
       log,
       comboName: modelStr,
       comboStrategy: "fallback",
@@ -337,7 +356,7 @@ async function handleChatImpl(request, clientRawRequest = null, requestId = null
       apiKey,
       keyAccess,
       requiredCapabilities,
-      variants: await getInjectVariants().catch(() => ({})),
+      variants: await loadInjectVariants(),
       clientRawRequest: comboClientRawRequest,
       request,
       log,
@@ -355,7 +374,7 @@ async function handleChatImpl(request, clientRawRequest = null, requestId = null
   // Same variant rules as the combo branches: a pool model that names a variant
   // is judged by its backing model, and carries its bare name so its prompt fires.
   const { memberInjectName: soloInjectName, variantBacking: soloVariantBacking } =
-    createVariantHelpers(await getInjectVariants().catch(() => ({})), modelStr);
+    createVariantHelpers(await loadInjectVariants(), modelStr);
   const soloAugmented = await filterAdapterModels(keyAccess, augmentModelsWithCapacityAdapter([modelStr], requiredCapabilities, settings, soloVariantBacking), [modelStr]);
   // A capability probe from the dashboard measures ONE model. The capacity
   // adapter would prepend a pool model and the probe would report the pool's
@@ -370,7 +389,10 @@ async function handleChatImpl(request, clientRawRequest = null, requestId = null
       models: soloAugmented,
       handleSingleModel: withCapacityAdapterStripping(
         withBreakerSuccess(
-          (b, m, sig) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, null, soloInjectName(m), resolveComboMemberAttemptCap(settings), sig || request?.signal),
+          (b, m, third, fourth) => {
+            const { signal } = memberCallArgs(third, fourth);
+            return handleSingleModelChat(b, m, clientRawRequest, request, apiKey, null, soloInjectName(m), resolveComboMemberAttemptCap(settings), signal || request?.signal);
+          },
           (m) => soloVariantBacking(m) || m,
         ),
         adapterAdded,
@@ -412,8 +434,11 @@ function withFlakyRetriesHeader(response, retries) {
 /**
  * Handle single model chat request
  */
-async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, requestedModel = null, injectModelName = null, comboMemberAttemptCap = null, abortSignal = null, pinnedConnectionId = null, comboPrompt = null, variantDepth = 0) {
+async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, requestedModel = null, injectModelName = null, comboMemberAttemptCap = null, abortSignal = null, pinnedConnectionId = null, comboPrompt = null, variantDepth = 0, comboContext = null) {
   const signal = abortSignal || request?.signal || null;
+  if (comboContext?.path?.has(modelStr)) {
+    return errorResponse(HTTP_STATUS.BAD_REQUEST, "Circular combo reference");
+  }
   // Direct variant pick without a backing combo: a bare name that names a
   // variant routes straight to its backing model, with the variant name
   // carried so its prompt still fires. This covers both direct picks and
@@ -423,7 +448,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   // request enters the normal combo path (fallback, sticky, breaker).
   // A variant→combo hop increments variantDepth; deeper chains 400.
   if (typeof modelStr === "string" && !modelStr.includes("/")) {
-    const directVariants = await getInjectVariants().catch(() => ({}));
+    const directVariants = await loadInjectVariants();
     const directVariant = directVariants[modelStr];
     if (directVariant && typeof directVariant.model === "string" && directVariant.model) {
       const backing = directVariant.model;
@@ -435,14 +460,14 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         // branch below (getComboModels) dispatches it; the variant name
         // is carried as injectModelName so its prompt still fires.
         const directCap = comboMemberAttemptCap ?? resolveComboMemberAttemptCap(await getSettings().catch(() => ({})));
-        return handleSingleModelChat({ ...body, model: backing }, backing, clientRawRequest, request, apiKey, requestedModel, modelStr, directCap, abortSignal, pinnedConnectionId, comboPrompt, variantDepth + 1);
+        return handleSingleModelChat({ ...body, model: backing }, backing, clientRawRequest, request, apiKey, requestedModel, modelStr, directCap, abortSignal, pinnedConnectionId, comboPrompt, variantDepth + 1, comboContext);
       }
       // A direct pick used to run through its single-member combo, so it
       // inherited the member attempt cap; without it the pick grinds the
       // whole pool (a dahl direct pick timed out at 150s). Resolve the
       // cap here when the caller passed none (top-level picks pass null).
       const directCap = comboMemberAttemptCap ?? resolveComboMemberAttemptCap(await getSettings().catch(() => ({})));
-      return handleSingleModelChat({ ...body, model: directVariant.model }, directVariant.model, clientRawRequest, request, apiKey, requestedModel, modelStr, directCap, signal, pinnedConnectionId, comboPrompt, variantDepth);
+      return handleSingleModelChat({ ...body, model: directVariant.model }, directVariant.model, clientRawRequest, request, apiKey, requestedModel, modelStr, directCap, signal, pinnedConnectionId, comboPrompt, variantDepth, comboContext);
     }
   }
   const modelInfo = await getModelInfo(modelStr);
@@ -488,7 +513,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         apiKey,
         keyAccess: await getKeyAccessContext(request),
         requiredCapabilities: detectRequiredCapabilities(body),
-        variants: await getInjectVariants().catch(() => ({})),
+        variants: await loadInjectVariants(),
         variantFallbackName: injectModelName || modelStr,
         clientRawRequest: clientRawRequest?.comboName ? clientRawRequest : { ...(clientRawRequest || {}), comboName: modelStr },
         request,
@@ -499,6 +524,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         recordBreakerSuccess: false,
         comboPrompt: innerComboPrompt,
         variantDepth,
+        comboContext,
       });
     }
     log.warn("CHAT", "Invalid model format", { model: modelStr });
@@ -594,7 +620,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   // pass nothing and getProviderCredentials loads the pool itself.
   let memberConnections = null;
   if (!FREE_PROVIDERS[resolveProviderId(provider)]?.noAuth) {
-    memberConnections = await getProviderConnections({ provider: resolveProviderId(provider), isActive: true }).catch(() => null);
+    memberConnections = await fetchProviderConnections({ provider: resolveProviderId(provider), isActive: true });
   }
 
   while (true) {

@@ -6,7 +6,6 @@ import { toOpenAIUsage } from "../concerns/usage.js";
 import { reasoningDelta } from "../concerns/reasoning.js";
 import { encodeDataUri } from "../concerns/image.js";
 import { toOpenAIFinish } from "../concerns/finishReason.js";
-import { storeGeminiThoughtSignature } from "../../services/thoughtSignatureStore.js";
 
 // Build chunk meta for current gemini state
 function chunkMeta(state) {
@@ -51,16 +50,13 @@ function extractLeakedToolCall(text) {
   return { leadingText, toolName, args };
 }
 // Build a tool_call chunk from a gemini functionCall part (shared by sig/non-sig branches)
-function emitFunctionCall(functionCall, state, signature = null) {
+function emitFunctionCall(functionCall, state) {
   const rawName = functionCall.name;
   // Restore original tool name from mapping (AG cloaking)
   const fcName = state.toolNameMap?.get(rawName) || rawName;
   const fcArgs = functionCall.args || {};
   const toolCallIndex = state.functionIndex++;
   const callId = functionCall.id || `${fcName}-${Date.now()}-${toolCallIndex}`;
-  if (signature) {
-    storeGeminiThoughtSignature(callId, signature, state.sessionId, state.model);
-  }
   const toolCall = {
     id: callId,
     index: toolCallIndex,
@@ -107,47 +103,10 @@ export function geminiToOpenAIResponse(chunk, state) {
   // Process parts
   if (content?.parts) {
     for (const part of content.parts) {
-      const hasThoughtSig = part.thoughtSignature || part.thought_signature;
-      if (hasThoughtSig && typeof hasThoughtSig === "string") {
-        state.pendingThoughtSignature = hasThoughtSig;
-      }
       const isThought = part.thought === true;
 
-      // Handle thought signature (thinking mode)
-      if (hasThoughtSig) {
-        const hasTextContent = part.text !== undefined && part.text !== "";
-        const hasFunctionCall = !!part.functionCall;
-
-        // Standalone thoughtSignature part (no text, no functionCall): keep pending for next functionCall
-        if (!hasTextContent && !hasFunctionCall) {
-          continue;
-        }
-
-        if (hasTextContent) {
-          if (!isThought) {
-            const leaked = extractLeakedToolCall(part.text);
-            if (leaked) {
-              if (leaked.leadingText) {
-                results.push(buildChunk(chunkMeta(state), { content: leaked.leadingText }, null));
-              }
-              results.push(emitFunctionCall({ name: leaked.toolName, args: leaked.args }, state, hasThoughtSig));
-              state.pendingThoughtSignature = null;
-              continue;
-            }
-          }
-          results.push(buildChunk(
-            chunkMeta(state),
-            isThought ? reasoningDelta(part.text) : { content: part.text },
-            null
-          ));
-        }
-        if (hasFunctionCall) {
-          results.push(emitFunctionCall(part.functionCall, state, hasThoughtSig));
-          state.pendingThoughtSignature = null;
-        }
-        continue;
-      }
-
+      // Handle thought signature (thinking mode): upstream v0.6.5 intentionally
+      // drops the signature-only branch here; signatures are managed server-side.
       // Text content. Gemini marks model-internal thinking with `thought: true`.
       // Some responses include a thoughtSignature, but Google AI Studio/Gemini API
       // can also stream thought parts without a signature; those must not be
@@ -174,9 +133,7 @@ export function geminiToOpenAIResponse(chunk, state) {
 
       // Function call
       if (part.functionCall) {
-        const sig = state.pendingThoughtSignature || null;
-        results.push(emitFunctionCall(part.functionCall, state, sig));
-        state.pendingThoughtSignature = null;
+        results.push(emitFunctionCall(part.functionCall, state));
       }
 
       // Inline data (images)

@@ -3,7 +3,7 @@ import { translateRequest } from "../translator/index.js";
 import { AntigravityInlineDataError } from "../translator/errors.js";
 import { applyThinking, extractThinking, stripThinkingSuffix } from "../translator/concerns/thinkingUnified.js";
 import { FORMATS } from "../translator/formats.js";
-import { normalizeClaudePassthrough, anchorClaudeCache } from "../translator/formats/claude.js";
+import { normalizeClaudePassthrough, anchorClaudeCache, addDefaultThinking } from "../translator/formats/claude.js";
 import { createStreamController } from "../utils/streamHandler.js";
 import { refreshWithRetry } from "../services/tokenRefresh.js";
 import { createRequestLogger } from "../utils/requestLogger.js";
@@ -38,6 +38,16 @@ import { stripUnsupportedModalities } from "../translator/concerns/modality.js";
 import { prefetchRemoteImages } from "../translator/concerns/prefetch.js";
 import { defaultClaudeToolType, shouldDefaultClaudeToolType } from "../translator/concerns/toolCall.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
+import { captureReasoning, prepareReasoningInput } from "../services/codexThinkingStore.js";
+import {
+  captureSignedTurns, cleanChatMessage, completeImportedToolHistory, isolateThinkingBlocks, prepareSignedTurns, reasoningScope,
+} from "../services/thoughtSignatureStore.js";
+import { captureClaudeThinking, prepareClaudeTurns } from "../services/claudeThinkingStore.js";
+
+export function stripContinuityFields(body) {
+  if (Array.isArray(body?.messages)) body.messages = body.messages.map(cleanChatMessage);
+  return body;
+}
 
 /**
  * Core chat handler - shared between SSE and Worker
@@ -46,26 +56,6 @@ import { resolveSessionId } from "../utils/sessionManager.js";
  * @param {object} options.credentials - Provider credentials
  * @param {string} options.sourceFormatOverride - Override detected source format (e.g. "openai-responses")
  */
-/**
- * Remove translator-internal continuity fields from the outbound upstream
- * body. The Responses→Chat request translator stashes reasoning
- * `encrypted_content` on assistant messages so a later openai→responses
- * round-trip can restore the store=false continuity blob; that stash must
- * never reach an upstream provider. Chat-native proxies reject the unknown
- * assistant-message field and answer every turn with a literal "400" body
- * (observed with multi-turn Codex sessions via OpenAI-compatible nodes).
- */
-export function stripContinuityFields(body) {
-  if (!body || !Array.isArray(body.messages)) return body;
-  for (const msg of body.messages) {
-    if (msg && typeof msg === "object") {
-      delete msg.encrypted_content;
-      delete msg.reasoning_encrypted_content;
-    }
-  }
-  return body;
-}
-
 // REA toggle: an explicit option wins; otherwise read the persisted setting
 // (same 3s-cached getSettings the Token Saver dashboard writes). Fail-open:
 // any error means REA stays off. The dashboard toggle takes effect through
@@ -82,7 +72,7 @@ async function resolveReaEnabled(optIn) {
   }
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, promptInjects, briefLevel, customPromptEnabled, customPrompt, reaAllowEnabled, reaEnabled, onRtkStats, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, externalSignal, requestId = null }) {
+export async function handleChatCore({ body, modelInfo, credentials, accountChanged = false, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, promptInjects, briefLevel, customPromptEnabled, customPrompt, customPromptPairs, reaAllowEnabled, reaEnabled, onRtkStats, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, externalSignal, requestId = null }) {
   const { provider, model } = modelInfo;
   // One budget for the whole client request: the caller stamps
   // clientRawRequest.requestStartedAt once, so a combo of N members and
@@ -222,6 +212,10 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     } catch (e) { log?.warn?.("MODALITY", `image prefetch failed: ${e.message}`); }
   }
 
+  const reasoning = reasoningScope({ provider, model: stripThinkingSuffix(upstreamModel), connectionId, credentials,
+    headers: clientRawRequest?.headers, body, apiKey, sourceFormat, targetFormat, accountChanged });
+  const claudeBinding = reasoning.policy.adapter === "claude" && reasoning.capture ? reasoning : null;
+  body = isolateThinkingBlocks(body, reasoning);
   let translatedBody;
   let toolNameMap;
   let customToolNames;
@@ -241,10 +235,10 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       }
     }
     // Normalize newer Cowork/CC beta shapes (adaptive thinking, mid-conversation system) the API rejects
-    if (clientTool === "claude") normalizeClaudePassthrough(translatedBody, translatedBody.model, provider);
+    if (clientTool === "claude") normalizeClaudePassthrough(translatedBody, translatedBody.model, provider, claudeBinding);
   } else {
     try {
-      translatedBody = translateRequest(sourceFormat, targetFormat, upstreamModel, body, stream, credentials, provider, reqLogger, stripList, connectionId, clientTool);
+      translatedBody = translateRequest(sourceFormat, targetFormat, upstreamModel, body, stream, credentials, provider, reqLogger, stripList, connectionId, clientTool, claudeBinding);
     } catch (error) {
       if (error instanceof AntigravityInlineDataError) return createErrorResult(HTTP_STATUS.BAD_REQUEST, error.message);
       throw error;
@@ -258,8 +252,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     customToolNames = translatedBody._customToolNames;
     delete translatedBody._customToolNames;
     translatedBody.model = stripThinkingSuffix(upstreamModel);
-    stripContinuityFields(translatedBody);
   }
+  if (Array.isArray(body.input) || sourceFormat === FORMATS.OPENAI_RESPONSES) stripContinuityFields(translatedBody);
 
   // Tool normalization: MCP-equivalent built-in dedup (Claude clients) + same-name
   // dedup for DeepSeek models (upstream rejects duplicate tool names on all endpoints).
@@ -417,6 +411,17 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // Always apply caching to Claude models if supported
   if (modelTargetFormat === FORMATS.CLAUDE) anchorClaudeCache(translatedBody);
 
+  // Restore after prompt and tool transforms so changed history cannot match an old turn.
+  if (!reasoning.codex && reasoning.policy.adapter === "responses" && Array.isArray(translatedBody.input)) {
+    translatedBody = { ...translatedBody, input: prepareReasoningInput(translatedBody.input, reasoning, translatedBody) };
+  } else if (claudeBinding) {
+    prepareClaudeTurns(translatedBody, claudeBinding);
+  } else if (!isImageGenModel) {
+    prepareSignedTurns(translatedBody, reasoning);
+    completeImportedToolHistory(translatedBody, reasoning);
+  }
+  if (targetFormat === FORMATS.CLAUDE) addDefaultThinking(translatedBody, provider, reasoning.policy);
+
   const executor = getExecutor(provider);
   trackPendingRequest(model, provider, connectionId, true);
   appendRequestLog({ model, provider, connectionId, status: "PENDING" }).catch(() => { });
@@ -502,6 +507,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       credentials,
       providerSessionId: sessionSeed,
       clientTool,
+      ...(reasoning?.codex && { reasoningScope: reasoning }),
+      ...(claudeBinding && { claudeBinding }),
       signal: executorSignal,
       log,
       proxyOptions,
@@ -581,6 +588,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
             credentials,
             providerSessionId: sessionSeed,
             clientTool,
+            ...(reasoning?.codex && { reasoningScope: reasoning }),
+            ...(claudeBinding && { claudeBinding }),
             signal: executorSignal,
             log,
             proxyOptions,
@@ -663,7 +672,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // Streaming response
   const { onStreamComplete, streamDetailId } = buildOnStreamComplete({ ...sharedCtx });
-  return handleStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, userAgent, reqLogger, toolNameMap, customToolNames, streamController, onStreamComplete, streamDetailId, credentials });
+  return handleStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, userAgent, reqLogger, toolNameMap, customToolNames, streamController, onStreamComplete, onTerminal: trackDone, streamDetailId, credentials });
 }
 
 export function isTokenExpiringSoon(expiresAt, bufferMs = 5 * 60 * 1000) {

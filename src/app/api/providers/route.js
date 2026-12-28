@@ -1,3 +1,5 @@
+import { readProviderCatalogs } from "@/lib/db/repos/connectionsRepo.js";
+import { activeCatalogProviders, catalogModelsByProvider } from "@/shared/utils/selectableModels";
 import { NextResponse } from "next/server";
 import {
   getProviderConnections,
@@ -99,7 +101,8 @@ function liteConnection(c) {
 // GET /api/providers - List connections.
 // Pro additions: ?summary=1 → per-provider aggregates (tiny payload);
 // ?provider=<id> → server-side filter; ?page=&pageSize=&search= →
-// server-side pagination; ?lite=1 → slim projection for pickers.
+// server-side pagination; ?lite=1 → slim projection for pickers;
+// ?include=models → attach live provider model catalogs.
 export async function GET(request) {
   try {
     const params = new URL(request.url).searchParams;
@@ -185,6 +188,10 @@ export async function GET(request) {
     const connections = await getProviderConnections(
       providerFilter ? { provider: providerFilter } : {},
     );
+    if (params.get("include") === "models") {
+      const catalogs = await readProviderCatalogs(activeCatalogProviders(connections));
+      return NextResponse.json({ connections: shape(connections), liveModels: catalogModelsByProvider(catalogs) });
+    }
     return NextResponse.json({ connections: shape(connections) });
   } catch (error) {
     console.log("Error fetching providers:", error);

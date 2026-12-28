@@ -136,8 +136,8 @@ export {
 
 // Usage
 export {
-  statsEmitter, trackPendingRequest, getActiveRequests,
-  saveRequestUsage, getUsageHistory, getUsageStats, getChartData,
+  statsEmitter, trackPendingRequest, getActiveRequests, getActiveProviders,
+  saveRequestUsage, getUsageHistory, getUsageStats, getKeyUsage, getChartData,
   appendRequestLog, getRecentLogs,
 } from "./repos/usageRepo.js";
 
@@ -283,6 +283,7 @@ export async function importDb(payload, options = {}) {
         db.run(`DELETE FROM providerConnections`);
         db.run(`DELETE FROM providerNodes`);
       }
+      db.run(`DELETE FROM kv WHERE scope = 'providerModels'`);
     }
     if (applies("proxyPools")) db.run(`DELETE FROM proxyPools`);
     if (applies("apiKeys")) db.run(`DELETE FROM apiKeys`);

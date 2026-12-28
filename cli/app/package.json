@@ -1,6 +1,6 @@
 {
   "name": "t-router",
-  "version": "0.6.3-pro.40-t.6",
+  "version": "0.6.5-pro.43-t.1",
   "description": "T Router — AI router with a Prompt Inject engine (per-model / per-key / global system prompts), based on 9Router by decolua",
   "author": "",
   "private": true,
@@ -30,7 +30,7 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@monaco-editor/react": "^4.7.0",
-    "@next/third-parties": "^16.2.9",
+    "@next/third-parties": "^16.5.3",
     "@node-saml/node-saml": "^5.1.0",
     "@xyflow/react": "^12.10.1",
     "bcryptjs": "^3.0.3",
@@ -39,8 +39,8 @@
     "jose": "^6.1.3",
     "marked": "^18.0.1",
     "monaco-editor": "^0.57.0",
-    "next": "^16.4.2",
-    "node-forge": "^1.3.3",
+    "next": "^16.5.3",
+    "node-forge": "^1.4.5",
     "node-machine-id": "^1.1.12",
     "open": "^11.0.0",
     "ora": "^9.1.0",
@@ -50,7 +50,7 @@
     "recharts": "^3.7.0",
     "socks-proxy-agent": "^8.0.5",
     "sql.js": "^1.14.1",
-    "undici": "^7.30.1",
+    "undici": "^7.30.5",
     "uuid": "^13.0.0",
     "zustand": "^5.0.10"
   },
@@ -66,7 +66,7 @@
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.18",
     "eslint": "^9",
-    "eslint-config-next": "16.4.2",
+    "eslint-config-next": "16.5.3",
     "material-symbols": "^0.44.6",
     "playwright-core": "^1.62.1",
     "postcss": "^8.5.6",
@@ -75,6 +75,8 @@
   },
   "overrides": {
     "dompurify": "^3.4.17",
-    "ip-address": "^10.7.4"
+    "ip-address": "^10.7.4",
+    "semver@6": "^6.3.2",
+    "semver@7": "^7.8.6"
   }
 }

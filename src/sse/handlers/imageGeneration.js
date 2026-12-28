@@ -50,7 +50,6 @@ function recordImageRequestUsage({ provider, model, connectionId, apiKey, endpoi
   }).catch(() => {});
   return true;
 }
-
 /**
  * Handle image generation request
  * @param {Request} request
@@ -118,6 +117,12 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
 
   const { provider, model } = modelInfo;
 
+  function recordUsage(tokens = {}, connectionId) {
+    return saveRequestUsage({
+      provider, model, connectionId, apiKey: apiKey || undefined, endpoint, tokens, status: "success",
+    }).catch(() => log.warn("IMAGE", "Failed to save image usage"));
+  }
+
   // noAuth providers — no credential needed
   if (NO_AUTH_PROVIDERS.has(provider)) {
     // This helper takes no settings; read them here.
@@ -129,6 +134,7 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
       modelInfo: { provider, model },
       credentials: null,
       binaryOutput,
+      onRequestSuccess: recordUsage,
     });
     // G9: noAuth image adapters report no token usage, so a successful
     // generation records a request-only row (visible, moves no quota —

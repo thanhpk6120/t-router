@@ -5,6 +5,21 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.6.5-pro.43-t.1 (2026-12-28)
+
+- Synced upstream **9router** `0.6.5` and **9router-pro** `0.5.109-pro.43` (selected fixes on top of the `pro.40` baseline):
+  - **Model catalog discovery & sync**: shared provider-catalog discovery across one available account per refresh, cached catalogs, faster `/v1/models` (`src/lib/modelCatalog/discovery.js`, `sync.js`); provider-models route keeps t-router resolvers, adds CodeBuddy live catalog, serves stored-catalog `stale` or bundled `static` fallback on discovery failure without persisting it, and only bypasses stored cache for CodeBuddy.
+  - **CodeBuddy**: new `codebuddy-cn` / `codebuddy-intl` providers with bundled catalog, live metadata alignment, aliased capability caps and thinking levels.
+  - **Thinking replay**: scoped Claude/Codex thinking replay persisted in encrypted SQLite (`thinkingRepo`, `claudeThinkingStore`, `codexThinkingStore`), per-provider/endpoint replay scope and recovery config; missing Gemini tool signatures restored per provider; Codex `Persistent` effort.
+  - **Translators**: Claude-leg `max_tokens` ceiling, Codex namespaced tools preserved across translators, Responses/Claude/Gemini translator fixes, Muse Ember `max` effort, DeepSeek V4.1 vision aliases; OpenCode keeps client tool contracts.
+  - **Search**: Jina Search added to `jina-reader`.
+  - **Usage/quota**: per-API-key usage reporting and key-scoped dashboard stats, image requests counted without token counts, OpenRouter quota display, SSE usage-listener cleanup.
+  - **Security/hardening**: Antigravity PKCE login + eligibility check, manual Google AI Ultra callback, Cloudflare relay strips forwarded headers, dependency bumps (`next 16.5.3`, `node-forge 1.4.6`, `undici 7.30.5`, semver overrides).
+  - **Providers/pricing/caps**: updated catalogs, pricing and reasoning support across providers; NVIDIA Nemotron 3.5 Lightning `force_nonempty_content` and DeepSeek V4 Pro pricing; Muse Ember limits/levels; connected providers sorted first.
+  - **Streaming/combos**: one-shot terminal callback for streaming (prevents duplicate pending-request closes), nested-combo capability/defer/cycle handling in t-router's combo dispatcher, capacity-adapter history stripping.
+  - **UI/logs**: console log level coloring and buffer, lighter dashboard rendering, Basic Chat and CLI tool card updates.
+- Added upstream unit tests for all new modules and updated t-router tests for the merged behavior; all merge-touched files lint clean.
+
 ## 0.6.3-pro.40-t.6 (2026-12-27)
 
 - Fixed the MCP gateway leaving a hardcoded old version (`0.5.123-pro.31-t.1`) in `GET /api/mcp/gateway` and the `initialize` `serverInfo`; it now reports `package.json` version like `/api/version`.

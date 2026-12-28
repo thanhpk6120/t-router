@@ -18,8 +18,16 @@ export async function register() {
     const { installUserCapsSource } = await import("@/lib/userModelCaps.js");
     await installUserCapsSource();
 
-    const { startModelCatalogSync } = await import("@/lib/modelCatalog/sync.js");
+    // Server-only: live CodeBuddy model metadata from /v3/config overlays the
+    // static capabilities/levels tables; warm it in the background so chat
+    // requests (which never hit /v1/models) see current limits too.
+    const { installCodeBuddyMetadataSource } =
+      await import("open-sse/providers/codebuddyMetadataOverride.js");
+    installCodeBuddyMetadataSource();
+
+    const { startModelCatalogSync, startProviderModelSync } = await import("@/lib/modelCatalog/sync.js");
     startModelCatalogSync();
+    startProviderModelSync();
 
     const { startAutoBackupScheduler } = await import("@/lib/backup/autoBackup.js");
     startAutoBackupScheduler();

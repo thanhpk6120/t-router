@@ -242,7 +242,10 @@ export async function isModelDisabled(modelStr, options = {}) {
   }
 
   // 2. Check if modelStr is an inject variant
-  const variants = options.variants || (await getInjectVariants().catch(() => ({})));
+  let variants = options.variants;
+  if (!variants) {
+    try { variants = await getInjectVariants(); } catch { variants = {}; }
+  }
   if (variants && typeof variants === "object" && variants[modelStr]) {
     const targetModel = variants[modelStr]?.model;
     if (targetModel && typeof targetModel === "string") {
@@ -309,7 +312,14 @@ export async function filterActiveComboModels(models, options = {}) {
   if (!Array.isArray(models) || models.length === 0) return [];
   const disabledByAlias = options.disabledByAlias || (await getDisabledModels().catch(() => ({})));
   const settings = options.settings || (await getSettings().catch(() => ({})));
-  const connections = options.connections || (await getProviderConnections().catch(() => []));
+  let connections = options.connections;
+  if (!connections) {
+    try {
+      connections = await getProviderConnections();
+    } catch {
+      connections = [];
+    }
+  }
 
   const results = await Promise.all(
     models.map(async (m) => {

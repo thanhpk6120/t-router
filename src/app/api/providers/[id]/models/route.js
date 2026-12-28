@@ -33,6 +33,11 @@ import { NOUS_MODELS_URL, normalizeNousModels } from "open-sse/services/nous.js"
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import codexProvider from "open-sse/providers/registry/codex.js";
+import { discoverConnectionModels } from "@/lib/modelCatalog/discovery";
+
+// Providers whose catalog is bundled + discovered live, with no resolver in
+// PROVIDER_MODELS_CONFIG: always re-fetch instead of serving the stored copy.
+const LIVE_ONLY_PROVIDERS = new Set(["codebuddy-cn", "codebuddy-intl"]);
 
 /**
  * Fill in what the provider omitted, in the field names the pickers already read.
@@ -735,7 +740,11 @@ export async function GET(request, { params }) {
     };
     const providerForKind = connection?.provider || id;
 
-    if (!refresh) {
+    // CodeBuddy ships a bundled catalog and is discovered live; this route has no
+    // resolver for it, so a stored snapshot would freeze the catalog at first fetch.
+    const skipStoredCache = connection
+      && LIVE_ONLY_PROVIDERS.has(connection.provider);
+    if (!refresh && !skipStoredCache) {
       const saved = await getLoadedModels(cacheKey);
       if (saved) {
         return NextResponse.json({
@@ -851,6 +860,35 @@ export async function GET(request, { params }) {
 
     const config = PROVIDER_MODELS_CONFIG[connection.provider];
     if (!config) {
+      let discovered = null;
+      try {
+        discovered = await discoverConnectionModels(connection);
+      } catch { /* no live resolver — fall through to static */ }
+      if (discovered?.models?.length > 0) {
+        return remember(discovered.models, { warning: discovered.warning });
+      }
+      const discoveryError = discovered?.warning || discovered?.error || null;
+      if (discoveryError) {
+        // A transient upstream failure must not blank the page or overwrite a
+        // good snapshot: serve the stored catalog stale, else the bundled one.
+        const saved = await getLoadedModels(cacheKey);
+        if (saved) return failed(discoveryError, discovered.status || 502);
+        const fallbackModels = getStaticProviderModels(connection.provider) || [];
+        if (fallbackModels.length > 0) {
+          // Never persist a fallback produced by a failed discovery: the next
+          // request must retry, or the page keeps this bundled list forever.
+          return NextResponse.json({
+            provider: connection.provider,
+            connectionId: connection.id || null,
+            models: enrichKinds(normalizeModels(fallbackModels), providerForKind),
+            source: "static",
+            updatedAt: new Date().toISOString(),
+            cached: false,
+            warning: discoveryError,
+          });
+        }
+        return failed(discoveryError, discovered.status || 502);
+      }
       // Providers with no live resolver used to 400 here, so the provider page
       // showed an empty list and the picker fell back to its static catalog —
       // the two disagreed. Answer with that same static catalog plus a warning
@@ -867,7 +905,9 @@ export async function GET(request, { params }) {
       }
       return remember(staticModels, {
         source: "static",
-        warning: `No live model endpoint for ${connection.provider}; showing the built-in catalog.`,
+        warning: discovered
+          ? `Live model discovery returned no models for ${connection.provider}; showing the built-in catalog.`
+          : `No live model endpoint for ${connection.provider}; showing the built-in catalog.`,
       });
     }
 

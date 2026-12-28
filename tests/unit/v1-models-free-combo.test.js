@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
   getProviderConnections: vi.fn(),
@@ -35,6 +35,16 @@ const FREE_COMBO = {
 };
 
 describe("/v1/models zero-config free combo", () => {
+  beforeEach(() => {
+    // Keep the test deterministic: the no-auth provider's live catalog is
+    // unavailable here, so the built-in static catalog is used.
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("network disabled"); }));
+    db.getProviderConnections.mockResolvedValue([]);
+    db.getCombos.mockResolvedValue([FREE_COMBO]);
+    db.getInjectVariants.mockResolvedValue({});
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
   it("lists the all-no-auth `free` combo when zero connections exist", async () => {
     db.getProviderConnections.mockResolvedValue([]);
     db.getCombos.mockResolvedValue([FREE_COMBO]);

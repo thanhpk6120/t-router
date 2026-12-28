@@ -4,7 +4,7 @@ import { getModelUpstreamId } from "../../open-sse/config/providerModels.js";
 import { AntigravityExecutor } from "../../open-sse/executors/antigravity.js";
 import { getCapabilitiesForModel } from "../../open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "../../open-sse/providers/thinkingLevels.js";
-import { applyThinking } from "../../open-sse/translator/concerns/thinkingUnified.js";
+import { applyThinking, stripThinkingSuffix } from "../../open-sse/translator/concerns/thinkingUnified.js";
 
 describe("Gemini 4 Hydrogen (Sonar) capabilities", () => {
   // Live-verified 2026-11-19: gemini-4-hydrogen-sonar is the only gemini-4
@@ -20,7 +20,9 @@ describe("Gemini 4 Hydrogen (Sonar) capabilities", () => {
     expect(caps.thinkingCanDisable).toBe(false);
     expect(caps.contextWindow).toBe(1048576);
     expect(caps.maxOutput).toBe(65536);
-    expect(getThinkingLevels(provider, model)).toEqual(["low", "medium", "high"]);
+    expect(getThinkingLevels(provider, model)).toEqual(
+      provider === "antigravity" ? ["low", "medium", "high", "xhigh"] : ["low", "medium", "high"]
+    );
   });
 });
 
@@ -124,6 +126,17 @@ describe("Gemini 4 Antigravity catalog and thinking levels (#5785)", () => {
       thinkingLevel: expectedLevel,
       includeThoughts: true,
     });
+  });
+
+  it.each([
+    ["gemini-4-neon-xhigh", { reasoning: { effort: "xhigh" } }, "gemini-4-neon-xhigh(xhigh)"],
+    ["gemini-4-neon-xhigh", { reasoning: { effort: "max" } }, "gemini-4-neon-xhigh(xhigh)"],
+    ["gemini-4-hydrogen-xhigh", { reasoning_effort: "xhigh" }, "gemini-4-hydrogen-xhigh(xhigh)"],
+    ["claude-opus-5-5-max", { output_config: { effort: "max" } }, "claude-opus-5-5-max(max)"],
+    ["claude-sonnet-5-5-max", { output_config: { effort: "max" } }, "claude-sonnet-5-5-max(max)"],
+    ["gemini-4-neon-xhigh", { reasoning_effort: "low" }, "gemini-4-neon-xhigh(low)"],
+  ])("preserves explicit tiered model %s when client body also sends effort", (modelId, clientBody, expectedUpstream) => {
+    expect(getModelUpstreamId("ag", modelId, clientBody)).toBe(expectedUpstream);
   });
 
   it("clamps reasoning_effort none to low for Gemini 4 Neon and Hydrogen", () => {

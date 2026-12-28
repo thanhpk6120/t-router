@@ -21,7 +21,7 @@ import { getSettings } from "@/lib/localDb";
 import { errorResponse } from "open-sse/utils/error.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import { handleComboChat, handleFusionChat } from "open-sse/services/combo.js";
-import { augmentModelsWithCapacityAdapter, withCapacityAdapterStripping } from "open-sse/services/capacityAdapter.js";
+import { augmentModelsWithCapacityAdapter, withCapacityAdapterStripping, createCapabilityRanker, CAPABILITY_TIER } from "open-sse/services/capacityAdapter.js";
 
 // Per-combo member pins (P3-28): settings.comboMemberPins[combo][member]
 // names the connection that member should use. Stored value may be a bare
@@ -59,6 +59,11 @@ export function stripPanelTools(clientRawRequest) {
 // half-open breaker for that member's provider. `backingOf` maps a member
 // string to the model string to parse (variants carry bare names — their
 // backing model is what actually served). Never throws, never blocks.
+export const memberCallArgs = (third, fourth) => {
+  if (typeof third === "function") return { defer: third, signal: fourth || null };
+  return { defer: null, signal: third || fourth || null };
+};
+
 export const withBreakerSuccess = (fn, backingOf) => async (b, m, ...rest) => {
   const r = await fn(b, m, ...rest);
   try {
@@ -118,11 +123,58 @@ export async function dispatchCombo({
   // PATCH-ABCE (C): variant→combo resolution depth, threaded to member
   // calls so a variant/combo loop is caught (see chat.js).
   variantDepth = 0,
+  // Nested-combo context: ancestor path (cycle guard), combo membership map
+  // for capability ranking, and the parent's deferred-last-resort queue.
+  comboContext = null,
 }) {
   const { memberInjectName, variantBacking } = createVariantHelpers(variants, variantFallbackName || comboName);
   const pinFor = memberPinFor(settings, comboName);
   const cap = () => resolveComboMemberAttemptCap(settings);
   const comboStrategies = settings.comboStrategies || {};
+
+  const parentPath = new Set(comboContext?.path || []);
+  const path = new Set(parentPath).add(comboName);
+  comboModels = (Array.isArray(comboModels) ? comboModels : [])
+    .filter((m) => typeof m === "string" && m && !path.has(m));
+  if (comboModels.length === 0) {
+    return errorResponse(HTTP_STATUS.BAD_REQUEST, "No reachable combo members");
+  }
+
+  let comboLookup = comboContext?.comboLookup || null;
+  if (!comboLookup && requiredCapabilities?.size && comboModels.some((m) => !m.includes("/"))) {
+    try {
+      const { getCombos } = await import("@/lib/db/index.js");
+      comboLookup = Object.fromEntries((await getCombos()).map((c) => [c.name, c.models]));
+    } catch {
+      comboLookup = null;
+    }
+  }
+  const capabilityRank = requiredCapabilities?.size
+    ? createCapabilityRanker(requiredCapabilities, comboLookup, path, variantBacking)
+    : null;
+  const parentDefer = comboContext?.deferUnsupported || null;
+  const childContext = (deferUnsupported = null) => ({ path, comboLookup, deferUnsupported });
+  const recurse = (b, models, ctx) => dispatchCombo({
+    body: b,
+    comboName,
+    comboModels: models,
+    settings,
+    apiKey,
+    keyAccess,
+    requiredCapabilities,
+    variants,
+    clientRawRequest,
+    request,
+    log,
+    sessionId,
+    handleSingleModel,
+    getCapacityConnections,
+    recordBreakerSuccess,
+    variantFallbackName,
+    comboPrompt,
+    variantDepth,
+    comboContext: ctx,
+  });
 
   const activeComboModels = await filterActiveComboModels(comboModels);
   if (activeComboModels.length === 0) {
@@ -133,7 +185,7 @@ export async function dispatchCombo({
   const comboStrategy = await resolveComboStrategy(comboName, activeComboModels, settings, apiKey);
   const augmentedModels = await filterAdapterModels(
     keyAccess,
-    augmentModelsWithCapacityAdapter(activeComboModels, requiredCapabilities, settings, variantBacking),
+    augmentModelsWithCapacityAdapter(activeComboModels, requiredCapabilities, settings, capabilityRank || variantBacking),
     activeComboModels,
   );
   const activeAugmented = await filterActiveComboModels(augmentedModels);
@@ -147,34 +199,65 @@ export async function dispatchCombo({
   });
 
   if (comboStrategy === "fusion") {
-    log?.info?.("CHAT", `Combo "${comboName}" with ${activeComboModels.length} models (strategy: fusion)`);
-    const panelFn = (b, m, isPanel, signal) =>
-      handleSingleModel(
+    const panel = [];
+    const remaining = [];
+    for (const member of activeComboModels) {
+      if (parentDefer && capabilityRank?.(member) === CAPABILITY_TIER.UNSUPPORTED) remaining.push(member);
+      else panel.push(member);
+    }
+    const deferred = new Map(panel.map((m) => [m, null]));
+    log?.info?.("CHAT", `Combo "${comboName}" with ${panel.length} models (strategy: fusion)`);
+    const panelFn = (b, m, isPanel, signal) => {
+      const next = parentDefer && deferred.has(m)
+        ? { ...childContext(), deferUnsupported: (attempts) => deferred.set(m, attempts) }
+        : childContext();
+      return handleSingleModel(
         b, m,
         isPanel ? stripPanelTools(clientRawRequest) : clientRawRequest,
-        request, apiKey, null, memberInjectName(m), cap(), signal, pinFor(m), comboPrompt, variantDepth,
+        request, apiKey, null, memberInjectName(m), cap(), signal, pinFor(m), comboPrompt, variantDepth, next,
       );
-    return handleFusionChat({
-      body,
-      models: activeComboModels,
-      handleSingleModel: recordBreakerSuccess
-        ? withBreakerSuccess(panelFn, (m) => variantBacking(m) || m)
-        : panelFn,
-      log,
-      comboName,
-      judgeModel: comboStrategies[comboName]?.judgeModel,
-      tuning: comboStrategies[comboName]?.fusionTuning,
-    });
+    };
+    try {
+      return await handleFusionChat({
+        body,
+        models: panel,
+        handleSingleModel: recordBreakerSuccess
+          ? withBreakerSuccess(panelFn, (m) => variantBacking(m) || m)
+          : panelFn,
+        log,
+        comboName,
+        judgeModel: comboStrategies[comboName]?.judgeModel,
+        tuning: comboStrategies[comboName]?.fusionTuning,
+      });
+    } finally {
+      const later = [...deferred.values()].filter(Boolean).flat();
+      if (remaining.length) {
+        later.push({
+          model: comboName,
+          lastResort: true,
+          run: (b) => recurse(b, remaining, { path: parentPath, comboLookup, deferUnsupported: null }),
+        });
+      }
+      if (later.length) parentDefer?.(later);
+    }
   }
 
   const comboStickyLimit = settings.comboStickyRoundRobinLimit;
   const comboCfg = comboStrategies[comboName] || {};
   log?.info?.("CHAT", `Combo "${comboName}" with ${orderedModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
-  const inner = (b, m, signal) =>
-    handleSingleModel(b, m, clientRawRequest, request, apiKey, null, memberInjectName(m), cap(), signal, pinFor(m), comboPrompt, variantDepth);
+  const inner = (b, m, third, fourth) => {
+    const { defer, signal } = memberCallArgs(third, fourth);
+    return handleSingleModel(
+      b, m, clientRawRequest, request, apiKey, null, memberInjectName(m), cap(), signal, pinFor(m), comboPrompt, variantDepth,
+      childContext(defer),
+    );
+  };
   return handleComboChat({
     body,
     models: orderedModels,
+    comboLookup,
+    capabilityRank,
+    deferUnsupported: parentDefer,
     handleSingleModel: withCapacityAdapterStripping(
       recordBreakerSuccess ? withBreakerSuccess(inner, (m) => variantBacking(m) || m) : inner,
       adapterAdded,
