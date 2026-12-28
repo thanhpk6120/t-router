@@ -18,6 +18,7 @@ import { getExecutor } from "../executors/index.js";
 import { supportsGrokCliReasoningEffort } from "../config/grokCli.js";
 import { buildRequestDetail, extractRequestConfig } from "./chatCore/requestDetail.js";
 import { getResponseProxyInfo, getProxyFailureInfo } from "../utils/proxyProvenance.js";
+import { buildCredentialProxyOptions } from "../utils/proxyOptions.js";
 import { handleForcedSSEToJson } from "./chatCore/sseToJsonHandler.js";
 import { handleNonStreamingResponse } from "./chatCore/nonStreamingHandler.js";
 import { handleStreamingResponse, buildOnStreamComplete } from "./chatCore/streamingHandler.js";
@@ -445,29 +446,7 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
     ? AbortSignal.any([streamController.signal, externalSignal])
     : streamController.signal;
 
-  const proxyOptions = {
-    connectionProxyEnabled: credentials?.providerSpecificData?.connectionProxyEnabled === true,
-    connectionProxyUrl: credentials?.providerSpecificData?.connectionProxyUrl || "",
-    connectionNoProxy: credentials?.providerSpecificData?.connectionNoProxy || "",
-    vercelRelayUrl: credentials?.providerSpecificData?.vercelRelayUrl || "",
-    // Strict pools must never silently fall back to a direct connection —
-    // honored on the Cursor AgentService h2 path and in proxyFetch (#4333).
-    proxyPoolId: credentials?.providerSpecificData?.connectionProxyPoolId || credentials?.providerSpecificData?.proxyPoolId || null,
-    strictProxy: credentials?.providerSpecificData?.strictProxy === true,
-    directActive: credentials?.providerSpecificData?.directActive !== false,
-    isDirect: credentials?.providerSpecificData?.isDirect === true,
-    rotateLink: credentials?.providerSpecificData?.rotateLink || "",
-    proxyPool: credentials?.providerSpecificData?.proxyPool || null,
-    proxyIntended: credentials?.providerSpecificData?.proxyIntended === true,
-    candidateProxies: credentials?.providerSpecificData?.candidateProxies || null,
-    // Which upstream statuses rotate the pool (resolveProxyRotateStatuses owns
-    // the parsing + defaults). Also carried on the credential root by auth.js.
-    proxyRotateStatuses:
-      credentials?.providerSpecificData?.proxyRotateStatuses ||
-      credentials?.proxyRotateStatuses ||
-      null,
-    providerId: credentials?.providerId || provider,
-  };
+  const proxyOptions = buildCredentialProxyOptions(credentials, provider);
 
   if (proxyOptions.vercelRelayUrl) {
     const connectionName = credentials?.connectionName || credentials?.connectionId || "unknown";

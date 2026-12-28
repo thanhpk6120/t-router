@@ -3,6 +3,8 @@ import { HTTP_STATUS, FETCH_CONNECT_TIMEOUT_MS } from "../config/runtimeConfig.j
 import { PROVIDER_MEDIA } from "../providers/index.js";
 import { getModelMeta, getModelUpstreamId } from "../config/providerModels.js";
 import { generateSessionId } from "../executors/opencode-zen.js";
+import { proxyAwareFetch } from "../utils/proxyFetch.js";
+import { buildCredentialProxyOptions, maskProxyUrl } from "../utils/proxyOptions.js";
 
 const OPENCODE_PROVIDERS = new Set(["opencode", "opencode-zen"]);
 
@@ -126,6 +128,11 @@ export async function handleSystemoneCore({
 
   log?.debug?.("SYSTEMONE", `${provider.toUpperCase()} | ${model}`);
 
+  const proxyOptions = buildCredentialProxyOptions(credentials, provider);
+  if (proxyOptions.connectionProxyEnabled && proxyOptions.connectionProxyUrl) {
+    log?.info?.("PROXY", `${provider}/${model} · ${credentials?.connectionName || "unknown"} · proxy ${maskProxyUrl(proxyOptions.connectionProxyUrl).replace(/^https?:\/\//, "")}`);
+  }
+
   let providerResponse;
   try {
     const timeoutSignal = typeof AbortSignal?.timeout === "function"
@@ -136,12 +143,12 @@ export async function handleSystemoneCore({
         ? AbortSignal.any([signal, timeoutSignal])
         : signal)
       : timeoutSignal;
-    providerResponse = await fetch(targetUrl, {
+    providerResponse = await proxyAwareFetch(targetUrl, {
       method: "POST",
       headers,
       body: JSON.stringify(requestBody),
       ...(fetchSignal ? { signal: fetchSignal } : {}),
-    });
+    }, proxyOptions);
   } catch (error) {
     const errMsg = formatProviderError(error, provider, model, HTTP_STATUS.BAD_GATEWAY);
     log?.debug?.("SYSTEMONE", `Fetch error: ${errMsg}`);

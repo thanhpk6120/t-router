@@ -7,6 +7,11 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.6.5-pro.43-t.3 (2026-12-29)
+
+- Fixed System One ignoring provider/proxy-pool configuration: `handleSystemoneCore` now resolves `proxyOptions` from the selected credentials and sends upstream requests through `proxyAwareFetch`, matching the chat pipeline (covers direct `/v1/systemone`, `kind="systemone"` combos, and Smart Router).
+- Extracted `buildCredentialProxyOptions` and `maskProxyUrl` into `open-sse/utils/proxyOptions.js` shared by `chatCore` and `systemoneCore`; added `[PROXY]` routing log and unit/integration coverage in `tests/unit/systemone-proxy.test.js`.
+
 ## 0.6.5-pro.43-t.2 (2026-12-28)
 
 - Fixed a missing `parseJson` import in `connectionsRepo.readProviderCatalogs` that made `/api/providers` and `/v1/models` fail whenever saved provider catalogs existed.
