@@ -18,7 +18,7 @@ vi.mock("@/lib/network/proxyTest", () => ({
   testRelayUrl: vi.fn(async () => ({ ok: true, status: 200 })),
 }));
 
-import { proxyAwareFetch } from "../../open-sse/utils/proxyFetch.js";
+import { proxyAwareFetch, resetProxyHostCooldownsForTests } from "../../open-sse/utils/proxyFetch.js";
 import { resolveRotationPoolIds } from "../../src/lib/network/connectionProxy.js";
 import {
   DEFAULT_PROXY_FALLBACK_TIMEOUT_SECONDS,
@@ -45,6 +45,7 @@ function sseResponse(chunks, { keepOpen = false } = {}) {
 describe("proxy fallback first-token policy", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetProxyHostCooldownsForTests();
   });
 
   it("normalizes timeout values and only enables the fallback strategy", () => {

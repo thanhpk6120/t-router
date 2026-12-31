@@ -7,6 +7,15 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.6.5-pro.43-t.5 (2026-12-31)
+
+- Fixed severe latency spikes (165–244s) when an upstream rate-limits an entire static proxy pool (e.g. `opencode.ai` returning HTTP 429 across all 30 proxies):
+  - `BaseExecutor.execute` no longer retries the entire proxy pool 3 extra times via `DEFAULT_RETRY_CONFIG[502]` when `proxyAwareFetch` throws a `tagProxyFailure` error with `candidateCount > 0`.
+  - Added bounded in-memory per-`(targetHost, proxyIdentity)` cooldown in `open-sse/utils/proxyFetch.js` (SHA-256 identity key so distinct credentials/paths on the same `host:port` never collide). Static proxies returning rotate statuses (`429/403/502/503`) or failing to connect are demoted behind healthy candidates; when all candidates are cooling down for a host, only the 2 soonest-expiring candidates are probed and cooldown clears immediately on recovery.
+  - Rotating proxies (`rotateLink`), shared `phaseDeadline` expiry, and local `OpencodeTlsUnavailableError` are excluded from static cooldown; `evictProxyDispatcher()` also clears matching cooldown entries.
+  - Raised `opencodeTlsClient` `SESSIONS_MAX` from `8` to `64` to prevent `wreq-js` TLS session thrashing across large proxy pools.
+- Added unit tests in `tests/unit/proxy-latency-cooldown.test.js` and isolated cooldown state in `tests/unit/proxy-fallback-first-token.test.js`.
+
 ## 0.6.5-pro.43-t.4 (2026-12-31)
 
 - Added persistent per-connection/model cooldown + auto-ping: configured upstream statuses (default `429, 404, 502, 503`, editable in Profile Settings) temporarily skip the model across direct chat, System One, combos and Smart Router; blocked calls return HTTP 429 with `Retry-After` and next probe time, while a background job probes due models every 300s and reactivates them on success.

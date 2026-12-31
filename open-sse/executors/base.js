@@ -2,6 +2,7 @@ import { HTTP_STATUS, RETRY_CONFIG, DEFAULT_RETRY_CONFIG, resolveRetryEntry, FET
 import { effectiveTimeoutLadder, ladderToTimeoutsMs, ttftRetryDelayMs } from "../services/timeoutLadder.js";
 import { shouldRefreshCredentials } from "../services/oauthCredentialManager.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
+import { getProxyFailureInfo } from "../utils/proxyProvenance.js";
 import { gateFirstToken } from "../utils/ttftGate.js";
 import { stableJsonStringify } from "../utils/stableJson.js";
 import { dbg } from "../utils/debugLog.js";
@@ -313,7 +314,9 @@ export class BaseExecutor {
         // is true exactly for connect timeouts even when the surfaced error
         // is a generic AbortError instead of "fetch connect timeout".
         const isFetchConnectTimeout = connectCtrl.signal.aborted;
-        if (!isFetchConnectTimeout && await tryRetry(urlIndex, HTTP_STATUS.BAD_GATEWAY, `network "${error.message}"`)) {
+        const proxyFailure = getProxyFailureInfo(error);
+        const isProxyPoolExhausted = Number(proxyFailure?.candidateCount) > 0;
+        if (!isFetchConnectTimeout && !isProxyPoolExhausted && await tryRetry(urlIndex, HTTP_STATUS.BAD_GATEWAY, `network "${error.message}"`)) {
           forceFreshSocketByUrl[urlIndex] = true;
           urlIndex--;
           continue outer;

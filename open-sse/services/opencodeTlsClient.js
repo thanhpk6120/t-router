@@ -11,6 +11,7 @@
 // wreq-js is an optional dependency; when absent the caller keeps its native
 // fetch and stays subject to the gate rather than failing the request here.
 
+import { createHash } from "crypto";
 import { loadRuntimeDep } from "./lazyRuntime.js";
 
 // BoringSSL/Chrome-family cipher list the upstream accepts, in the order Bun
@@ -42,7 +43,7 @@ const DEFAULT_TIMEOUT_MS = 120000;
 // switch hands out a fresh session instead of silently reusing the old one's
 // tunnel. The key "" is the no-proxy (direct) session.
 const sessionsByProxy = new Map();
-const SESSIONS_MAX = 8;
+const SESSIONS_MAX = 64;
 
 export class OpencodeTlsUnavailableError extends Error {
   constructor(message) {
@@ -79,8 +80,14 @@ async function buildSession(proxyUrl) {
   return Object.assign(session, { __proxyKey: normalizeProxyKey(proxyUrl) });
 }
 
+function sessionCacheKey(proxyUrl = "") {
+  const raw = typeof proxyUrl === "string" ? proxyUrl.trim() : "";
+  if (!raw) return "";
+  return createHash("sha256").update(raw).digest("hex").slice(0, 24);
+}
+
 async function loadSession(proxyUrl = "") {
-  const key = normalizeProxyKey(proxyUrl);
+  const key = sessionCacheKey(proxyUrl);
   if (!sessionsByProxy.has(key)) {
     if (sessionsByProxy.size >= SESSIONS_MAX) {
       // Evict oldest: a rotated-out pool identity should not hold connections.
@@ -98,8 +105,15 @@ async function loadSession(proxyUrl = "") {
   return sessionsByProxy.get(key);
 }
 
-/** Drop the cached session(s) so the next call builds a fresh one. */
-export function resetOpencodeTlsSession() {
+/** Drop the cached session for one proxy URL (or all sessions when omitted). */
+export function resetOpencodeTlsSession(proxyUrl) {
+  if (proxyUrl !== undefined) {
+    const key = sessionCacheKey(proxyUrl);
+    const pending = sessionsByProxy.get(key);
+    sessionsByProxy.delete(key);
+    pending?.then?.((session) => session.close?.()).catch(() => {});
+    return;
+  }
   const pending = [...sessionsByProxy.values()];
   sessionsByProxy.clear();
   for (const promise of pending) promise?.then?.((session) => session.close?.()).catch(() => {});
@@ -147,4 +161,4 @@ export async function opencodeTlsFetch(url, init = {}, { signal, timeoutMs = DEF
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
-export const __test__ = { OPENCODE_CIPHER_LIST, normalizeProxyKey, sessionsByProxy };
+export const __test__ = { OPENCODE_CIPHER_LIST, normalizeProxyKey, sessionCacheKey, sessionsByProxy };
