@@ -247,8 +247,23 @@ export async function listProxyPoolsPage({
     [...params, safeSize, offset]
   );
 
+  let pagePools = rows.map(rowToPool);
+  if (term) {
+    const lowerTerm = term.toLowerCase();
+    pagePools = pagePools.filter((pool) => {
+      const rawUrl = String(pool.proxyUrl || "");
+      const at = rawUrl.lastIndexOf("@");
+      const firstAt = rawUrl.indexOf("@");
+      if (at === firstAt) return true;
+      const name = String(pool.name || "").toLowerCase();
+      const hostPort = (at >= 0 ? rawUrl.slice(at + 1) : rawUrl).toLowerCase();
+      const rotate = String(pool.rotateLink || pool.rotateUrl || "").toLowerCase();
+      return name.includes(lowerTerm) || hostPort.includes(lowerTerm) || rotate.includes(lowerTerm);
+    });
+  }
+
   return {
-    proxyPools: rows.map(rowToPool),
+    proxyPools: pagePools,
     total,
     activeCount,
     failedCount,

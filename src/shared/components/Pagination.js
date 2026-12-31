@@ -9,6 +9,7 @@ export default function Pagination({
   totalItems,
   onPageChange,
   onPageSizeChange,
+  compact = false,
   className,
 }) {
   const totalPages = Math.ceil(totalItems / pageSize);
@@ -37,7 +38,8 @@ export default function Pagination({
   return (
     <div
       className={cn(
-        "flex flex-col sm:flex-row items-center justify-between gap-4 py-4 px-2",
+        "flex flex-col sm:flex-row items-center justify-between gap-4 px-2",
+        compact ? "py-2" : "py-4",
         className
       )}
     >

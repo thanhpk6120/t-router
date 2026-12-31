@@ -1375,7 +1375,7 @@ export default function ProxyPoolsPage() {
             totalItems={total}
             onPageChange={(p) => setPage(p)}
             onPageSizeChange={(s) => { setPageSize(s); setPage(1); }}
-            className="py-2"
+            compact
           />
         )}
       </Card>
