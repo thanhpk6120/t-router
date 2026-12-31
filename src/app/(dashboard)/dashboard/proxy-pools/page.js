@@ -959,7 +959,7 @@ export default function ProxyPoolsPage() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-none flex-col gap-3 px-1 sm:px-0">
+    <div className="mx-auto flex w-full max-w-none flex-col gap-2 px-1 sm:px-0">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           <Badge variant="default">Total: {total}</Badge>
@@ -1035,7 +1035,7 @@ export default function ProxyPoolsPage() {
       </div>
 
       <Card padding="sm">
-        <div className="mb-2.5 flex flex-wrap items-center gap-2 xl:flex-nowrap">
+        <div className="mb-1.5 flex flex-wrap items-center gap-2 xl:flex-nowrap">
           <Input
             placeholder="Search pool name…"
             value={searchQuery}
@@ -1141,17 +1141,17 @@ export default function ProxyPoolsPage() {
             <table className="w-full table-fixed text-left text-xs">
               <colgroup>
                 <col className="w-7" />
-                <col className="w-[140px]" />
+                <col className="w-[136px]" />
                 <col />
                 <col className="w-[50px]" />
-                <col className="w-[92px]" />
-                <col className="w-[64px]" />
-                <col className="w-[40px]" />
+                <col className="w-[108px]" />
+                <col className="w-[78px]" />
+                <col className="w-[38px]" />
                 <col className="w-[74px]" />
-                <col className="w-[128px]" />
+                <col className="w-[136px]" />
               </colgroup>
               <thead>
-                <tr className="border-b border-black/10 text-[11px] uppercase tracking-wide text-text-muted dark:border-white/10">
+                <tr className="border-b border-black/10 text-[10px] uppercase text-text-muted dark:border-white/10">
                   <th className="px-1 py-1.5" />
                   <th className="px-1.5 py-1.5 whitespace-nowrap">
                     <button type="button" className="inline-flex items-center gap-0.5 hover:text-text-main" onClick={() => toggleSort("name")}>
@@ -1199,7 +1199,7 @@ export default function ProxyPoolsPage() {
                       ? "bg-emerald-500"
                       : "bg-zinc-400";
                   return (
-                    <tr key={pool.id} className={`h-8 ${isEditing ? "bg-primary/[0.03]" : "hover:bg-black/[0.02] dark:hover:bg-white/[0.02]"}`}>
+                    <tr key={pool.id} className={`h-[30px] ${isEditing ? "bg-primary/[0.03]" : "hover:bg-black/[0.02] dark:hover:bg-white/[0.02]"}`}>
                       <td className="px-1 py-1 align-middle">
                         {!isDirect ? (
                           <input
@@ -1252,8 +1252,8 @@ export default function ProxyPoolsPage() {
                           {(pool.type || "http").replace(" relay", "")}
                         </span>
                       </td>
-                      <td className="overflow-hidden px-1.5 py-1 align-middle whitespace-nowrap">
-                        <div className="flex items-center gap-1.5" title={`Enabled: ${pool.isActive ? "yes" : "no"} · Test: ${pool.testStatus || "unknown"}${pool.healthStatus === "failed" ? " (health failed)" : ""}`}>
+                      <td className="overflow-hidden px-1 py-1 align-middle whitespace-nowrap">
+                        <div className="flex items-center gap-1" title={`Enabled: ${pool.isActive ? "yes" : "no"} · Test: ${pool.testStatus || "unknown"}${pool.healthStatus === "failed" ? " (health failed)" : ""}`}>
                           <Toggle
                             size="sm"
                             checked={pool.isActive === true}
@@ -1281,13 +1281,13 @@ export default function ProxyPoolsPage() {
                           {formatCompactTime(pool.lastTestedAt)}
                         </span>
                       </td>
-                      <td className="px-1.5 py-1 align-middle whitespace-nowrap">
+                      <td className="px-1 py-1 align-middle whitespace-nowrap">
                         <div className="flex items-center justify-end gap-0.5">
                           {isEditing ? (
                             <>
                               <button
                                 onClick={saveInlineEdit}
-                                className="rounded p-1 text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
+                                className="rounded p-0.5 text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
                                 title="Save"
                                 disabled={savingRowId === pool.id}
                               >
@@ -1297,7 +1297,7 @@ export default function ProxyPoolsPage() {
                               </button>
                               <button
                                 onClick={cancelInlineEdit}
-                                className="rounded p-1 text-text-muted hover:bg-black/5 dark:hover:bg-white/5"
+                                className="rounded p-0.5 text-text-muted hover:bg-black/5 dark:hover:bg-white/5"
                                 title="Cancel"
                                 disabled={savingRowId === pool.id}
                               >
@@ -1309,7 +1309,7 @@ export default function ProxyPoolsPage() {
                               {rotateLink && (
                                 <button
                                   onClick={() => handleRotate(pool.id)}
-                                  className="rounded p-1 text-text-muted hover:bg-sky-500/10 hover:text-sky-500"
+                                  className="rounded p-0.5 text-text-muted hover:bg-sky-500/10 hover:text-sky-500"
                                   title="Rotate IP"
                                   disabled={rotatingId === pool.id}
                                 >
@@ -1323,7 +1323,7 @@ export default function ProxyPoolsPage() {
                               )}
                               <button
                                 onClick={() => handleTest(pool.id)}
-                                className="rounded p-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
+                                className="rounded p-0.5 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
                                 title="Test proxy"
                                 disabled={testingId === pool.id}
                               >
@@ -1336,14 +1336,14 @@ export default function ProxyPoolsPage() {
                               </button>
                               <button
                                 onClick={() => startInlineEdit(pool)}
-                                className="rounded p-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
+                                className="rounded p-0.5 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
                                 title="Edit inline"
                               >
                                 <span className="material-symbols-outlined text-[15px]">edit</span>
                               </button>
                               <button
                                 onClick={() => openEditModal(pool)}
-                                className="rounded p-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
+                                className="rounded p-0.5 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
                                 title="Advanced edit"
                               >
                                 <span className="material-symbols-outlined text-[15px]">tune</span>
@@ -1351,7 +1351,7 @@ export default function ProxyPoolsPage() {
                               {!isDirect && (
                                 <button
                                   onClick={() => handleDelete(pool)}
-                                  className="rounded p-1 text-red-500 hover:bg-red-500/10"
+                                  className="rounded p-0.5 text-red-500 hover:bg-red-500/10"
                                   title="Delete"
                                 >
                                   <span className="material-symbols-outlined text-[15px]">delete</span>
@@ -1375,6 +1375,7 @@ export default function ProxyPoolsPage() {
             totalItems={total}
             onPageChange={(p) => setPage(p)}
             onPageSizeChange={(s) => { setPageSize(s); setPage(1); }}
+            className="py-2"
           />
         )}
       </Card>

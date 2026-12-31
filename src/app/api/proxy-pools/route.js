@@ -129,7 +129,7 @@ function comparePools(a, b, sort = "createdAt", dir = "desc") {
     const bv = b[sort] ? new Date(b[sort]).getTime() : null;
     const aValid = av !== null && Number.isFinite(av);
     const bValid = bv !== null && Number.isFinite(bv);
-    if (!aValid && !bValid) return tie();
+    if (!aValid && !bValid) return sort === "createdAt" ? 0 : tie();
     if (!aValid) return 1;
     if (!bValid) return -1;
     return av === bv ? tie() : (av - bv) * mult;
