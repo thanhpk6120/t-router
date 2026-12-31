@@ -232,7 +232,6 @@ export async function listProxyPoolsPage({
   }
 
   const whereSql = where.length ? ` WHERE ${where.join(" AND ")}` : "";
-  const total = db.get(`SELECT COUNT(*) AS n FROM proxyPools${whereSql}`, params)?.n ?? 0;
   // Global counts (pre search/status filter) so toolbar badges stay meaningful.
   const activeCount = db.get(`SELECT COUNT(*) AS n FROM proxyPools WHERE isActive = 1`)?.n ?? 0;
   const failedCount = db.get(
@@ -242,28 +241,48 @@ export async function listProxyPoolsPage({
   const sortCol = POOL_SORT_COLUMNS[sort] || POOL_SORT_COLUMNS.createdAt;
   const direction = String(dir).toLowerCase() === "asc" ? "ASC" : "DESC";
   const offset = (safePage - 1) * safeSize;
+
+  // If a search hits any legacy row containing more than one "@", filter by
+  // lastIndexOf("@") BEFORE counting and paginating so total matches rows.
+  if (term) {
+    const proxyUrlExpr = "CASE WHEN json_valid(data) THEN json_extract(data, '$.proxyUrl') END";
+    const hostPortExpr = `(CASE WHEN instr(${proxyUrlExpr}, '@') > 0 THEN substr(${proxyUrlExpr}, instr(${proxyUrlExpr}, '@') + 1) ELSE ${proxyUrlExpr} END)`;
+    const hasMultiAt = db.get(
+      `SELECT 1 FROM proxyPools${whereSql} AND instr(${hostPortExpr}, '@') > 0 LIMIT 1`,
+      params
+    );
+    if (hasMultiAt) {
+      const lowerTerm = term.toLowerCase();
+      const matched = db.all(
+        `SELECT * FROM proxyPools${whereSql} ORDER BY (id = 'direct') DESC, (${sortCol} IS NULL) ASC, ${sortCol} ${direction}, id ASC`,
+        params
+      ).map(rowToPool).filter((pool) => {
+        const name = String(pool.name || "").toLowerCase();
+        const rawUrl = String(pool.proxyUrl || "");
+        const at = rawUrl.lastIndexOf("@");
+        const hostPort = (at >= 0 ? rawUrl.slice(at + 1) : rawUrl).toLowerCase();
+        const rotate = String(pool.rotateLink || pool.rotateUrl || "").toLowerCase();
+        return name.includes(lowerTerm) || hostPort.includes(lowerTerm) || rotate.includes(lowerTerm);
+      });
+      return {
+        proxyPools: matched.slice(offset, offset + safeSize),
+        total: matched.length,
+        activeCount,
+        failedCount,
+        page: safePage,
+        pageSize: safeSize,
+      };
+    }
+  }
+
+  const total = db.get(`SELECT COUNT(*) AS n FROM proxyPools${whereSql}`, params)?.n ?? 0;
   const rows = db.all(
     `SELECT * FROM proxyPools${whereSql} ORDER BY (id = 'direct') DESC, (${sortCol} IS NULL) ASC, ${sortCol} ${direction}, id ASC LIMIT ? OFFSET ?`,
     [...params, safeSize, offset]
   );
 
-  let pagePools = rows.map(rowToPool);
-  if (term) {
-    const lowerTerm = term.toLowerCase();
-    pagePools = pagePools.filter((pool) => {
-      const rawUrl = String(pool.proxyUrl || "");
-      const at = rawUrl.lastIndexOf("@");
-      const firstAt = rawUrl.indexOf("@");
-      if (at === firstAt) return true;
-      const name = String(pool.name || "").toLowerCase();
-      const hostPort = (at >= 0 ? rawUrl.slice(at + 1) : rawUrl).toLowerCase();
-      const rotate = String(pool.rotateLink || pool.rotateUrl || "").toLowerCase();
-      return name.includes(lowerTerm) || hostPort.includes(lowerTerm) || rotate.includes(lowerTerm);
-    });
-  }
-
   return {
-    proxyPools: pagePools,
+    proxyPools: rows.map(rowToPool),
     total,
     activeCount,
     failedCount,
