@@ -7,6 +7,7 @@ import Select from "./Select";
 import Badge from "./Badge";
 import Toggle from "./Toggle";
 import { DEFAULT_PROXY_ROTATE_STATUSES, resolveProxyRotateStatuses } from "open-sse/config/proxyRotateStatuses.js";
+import { DEFAULT_PROXY_FALLBACK_TIMEOUT_SECONDS, resolveProxyFallbackTimeoutSeconds } from "open-sse/config/proxyFallback.js";
 const NONE_PROXY_POOL_VALUE = "__none__";
 const STRATEGIES = [
   { value: "none", label: "None (single pool)" },
@@ -42,6 +43,9 @@ export default function ProviderProxyCard({ providerId, variant = "provider", is
   const [rotateStatusesInput, setRotateStatusesInput] = useState(
     DEFAULT_PROXY_ROTATE_STATUSES.join(", ")
   );
+  const [fallbackTimeoutInput, setFallbackTimeoutInput] = useState(
+    String(DEFAULT_PROXY_FALLBACK_TIMEOUT_SECONDS)
+  );
   const [poolSearch, setPoolSearch] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -70,6 +74,7 @@ export default function ProviderProxyCard({ providerId, variant = "provider", is
           : DEFAULT_PROXY_ROTATE_STATUSES
         ).join(", ")
       );
+      setFallbackTimeoutInput(String(resolveProxyFallbackTimeoutSeconds(override.proxyFallbackTimeoutSeconds)));
       setProviderActive(override.isActive !== false && override.disabled !== true);
     }).catch(() => {});
     return () => { cancelled = true; };
@@ -180,6 +185,35 @@ export default function ProviderProxyCard({ providerId, variant = "provider", is
     const normalized = resolveProxyRotateStatuses(rotateStatusesInput);
     setRotateStatusesInput(normalized.join(", "));
     save(proxyPoolId, rotateStrategy, selectedPoolIds, proxySource, normalized);
+  };
+
+  const handleFallbackTimeoutCommit = async () => {
+    const seconds = resolveProxyFallbackTimeoutSeconds(fallbackTimeoutInput);
+    setFallbackTimeoutInput(String(seconds));
+    setSaving(true);
+    try {
+      const res = await fetch("/api/settings", { cache: "no-store" });
+      const data = res.ok ? await res.json() : {};
+      const current = data.providerStrategies || {};
+      const override = { ...(current[providerId] || {}) };
+      if (seconds === DEFAULT_PROXY_FALLBACK_TIMEOUT_SECONDS) delete override.proxyFallbackTimeoutSeconds;
+      else override.proxyFallbackTimeoutSeconds = seconds;
+      const updated = { ...current };
+      if (Object.keys(override).length === 0) delete updated[providerId];
+      else updated[providerId] = override;
+      await fetch("/api/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providerStrategies: updated }),
+      });
+      setSavedFlash(true);
+      setTimeout(() => setSavedFlash(false), 1500);
+      if (typeof onSaved === "function") onSaved();
+    } catch (e) {
+      console.log("Save fallback timeout error:", e);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const applySelection = (ids) => {
@@ -413,6 +447,29 @@ export default function ProviderProxyCard({ providerId, variant = "provider", is
                 : "Uses the selected pool above. Set to Round-robin, Random, or Fallback to rotate across active pools."}
         </p>
       </div>
+      {rotateStrategy === "fallback" && (
+        <div className="flex flex-col gap-2 mt-4">
+          <label className="text-sm font-medium text-text-main">First-token timeout (s)</label>
+          <input
+            type="number"
+            min="0"
+            max="300"
+            value={fallbackTimeoutInput}
+            onChange={(e) => setFallbackTimeoutInput(e.target.value)}
+            onBlur={handleFallbackTimeoutCommit}
+            onKeyDown={(e) => { if (e.key === "Enter") { e.currentTarget.blur(); } }}
+            disabled={saving}
+            placeholder={String(DEFAULT_PROXY_FALLBACK_TIMEOUT_SECONDS)}
+            className="py-2 px-3 text-sm text-text-main bg-white dark:bg-white/5 border border-black/10 dark:border-white/10 rounded-md focus:ring-1 focus:ring-primary/30 focus:border-primary/50 focus:outline-none transition-all disabled:opacity-50"
+          />
+          <p className="text-xs text-text-muted">
+            If the active proxy produces no real first token within this time, the request switches
+            to the next proxy and the slow proxy is marked failed. The recovery job re-tests failed
+            proxies every 300 seconds. Default {DEFAULT_PROXY_FALLBACK_TIMEOUT_SECONDS}s; 0 disables.
+          </p>
+        </div>
+      )}
+
       {isRotation && (
         <div className="flex flex-col gap-2 mt-4">
           <label className="text-sm font-medium text-text-main">Rotate on status</label>

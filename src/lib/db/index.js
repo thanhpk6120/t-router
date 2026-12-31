@@ -56,8 +56,9 @@ export {
 
 // Proxy pools
 export {
-  getProxyPools, getProxyPoolById,
-  createProxyPool, updateProxyPool, deleteProxyPool,
+  getProxyPools, listProxyPoolsPage, getProxyPoolById,
+  createProxyPool, createProxyPoolsBatch, updateProxyPool, deleteProxyPool,
+  setProxyPoolsActive,
   isDirectProxyActive, DIRECT_PROXY_ID, DIRECT_PROXY_NAME,
   validateProxyUrl,
 } from "./repos/proxyPoolsRepo.js";

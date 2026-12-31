@@ -20,8 +20,7 @@ export function getProxyHealthJobState() {
   return { ...job };
 }
 
-export async function startProxyHealthJob(ids) {
-  if (job.running) return { ...job };
+export async function startProxyHealthJob(ids) {  if (job.running) return { ...job };
   const all = await getProxyPools();
   const explicitlySelected = Array.isArray(ids) && ids.length > 0;
   // opt46 (M2-proxy): the default run (no ids) skips pools the operator
@@ -46,6 +45,7 @@ export async function startProxyHealthJob(ids) {
       try {
         await updateProxyPool(pool.id, {
           testStatus: result.ok ? "active" : "error",
+          ...(result.ok ? { firstTokenTimeout: false, healthStatus: "healthy" } : {}),
           lastTestedAt: new Date().toISOString(),
           lastError: result.ok ? null : (result.error || `Proxy test failed with status ${result.status}`),
         });
@@ -64,6 +64,68 @@ export async function startProxyHealthJob(ids) {
   })();
 
   return { ...job };
+}
+
+// Proxy pools marked errored (including a first-token timeout in fallback
+// routing) stay skipped until a health check proves them healthy again.
+// This job retries only those errored active pools every 5 minutes.
+export const PROXY_RECOVERY_INTERVAL_MS = 300_000;
+const RECOVERY_CONCURRENCY = 10;
+
+if (!globalThis.__proxyRecoveryState) globalThis.__proxyRecoveryState = { running: false, startedAt: null, finishedAt: null };
+const recoveryState = globalThis.__proxyRecoveryState;
+
+export async function recoverErroredProxyPools() {
+  if (job.running || recoveryState.running) return { skipped: true };
+  recoveryState.running = true;
+  recoveryState.startedAt = new Date().toISOString();
+  recoveryState.finishedAt = null;
+  let checked = 0;
+  let recovered = 0;
+  try {
+    const all = await getProxyPools();
+    const targets = all.filter((p) =>
+      p && p.id !== "direct" &&
+      p.isActive !== false && p.isActive !== 0 &&
+      p.firstTokenTimeout === true
+    );
+    const queue = [...targets];
+    const worker = async () => {
+      while (queue.length > 0) {
+        const pool = queue.shift();
+        if (!pool) break;
+        const result = RELAY_TYPES.includes(pool.type)
+          ? await testRelayUrl(pool.proxyUrl)
+          : await testProxyUrl({ proxyUrl: pool.proxyUrl });
+        const now = new Date().toISOString();
+        try {
+          await updateProxyPool(pool.id, {
+            testStatus: result.ok ? "active" : "error",
+            ...(result.ok ? { healthStatus: "healthy", firstTokenTimeout: false } : {}),
+            lastTestedAt: now,
+            lastError: result.ok ? null : (result.error || `Proxy test failed with status ${result.status}`),
+          });
+        } catch {
+          // A failed write must not stall recovery of the remaining pools.
+        }
+        checked += 1;
+        if (result.ok) recovered += 1;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(RECOVERY_CONCURRENCY, Math.max(targets.length, 1)) }, worker));
+  } finally {
+    recoveryState.running = false;
+    recoveryState.finishedAt = new Date().toISOString();
+  }
+  return { skipped: false, checked, recovered };
+}
+
+if (!globalThis.__proxyRecoveryInterval) {
+  globalThis.__proxyRecoveryInterval = setInterval(() => {
+    recoverErroredProxyPools().catch((err) => {
+      console.warn("[ProxyRecovery] run failed:", err?.message || err);
+    });
+  }, PROXY_RECOVERY_INTERVAL_MS);
 }
 /**
  * Periodically rotate proxies whose last rotation is older than maxIntervalSec (opencode2api standard)

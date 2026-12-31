@@ -25,6 +25,12 @@ export function buildCredentialProxyOptions(credentials, provider) {
       credentials?.providerSpecificData?.proxyRotateStatuses ||
       credentials?.proxyRotateStatuses ||
       null,
+    // Only the "fallback" proxy strategy sets a positive first-token budget.
+    proxyFallbackTimeoutMs: Number(
+      credentials?.providerSpecificData?.proxyFallbackTimeoutMs ??
+      credentials?.proxyFallbackTimeoutMs ??
+      0
+    ) || 0,
     providerId: credentials?.providerId || provider,
   };
 }

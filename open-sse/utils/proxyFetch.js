@@ -12,6 +12,7 @@ import {
 import { dbg } from "./debugLog.js";
 import { ensureClaudeCliVersion, applyClaudeCliVersion } from "./claudeCliVersion.js";
 import { tagProxyUsed, tagProxyFailure } from "./proxyProvenance.js";
+import { gateFirstToken } from "./ttftGate.js";
 
 const CLAUDE_UA_PROBE = /claude-cli\/\d/;
 function hasClaudeCliHeader(headers) {
@@ -653,6 +654,22 @@ function resetRotationCycle(providerId) {
     .catch(() => { /* fail-open */ });
 }
 
+function requestBodyStreams(body) {
+  if (body && typeof body === "object") return body.stream === true;
+  if (typeof body === "string") {
+    try { return JSON.parse(body)?.stream === true; } catch { /* not JSON */ }
+  }
+  return false;
+}
+
+async function markProxyFirstTokenFailure(poolId, timeoutMs) {
+  if (!poolId) return;
+  try {
+    const m = await import(/* webpackIgnore: true */ "../../src/lib/network/connectionProxy.js");
+    await m.markProxyPoolFirstTokenTimeout?.(poolId, timeoutMs);
+  } catch { /* fail-open: bookkeeping must not break the request */ }
+}
+
 export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
   // Keep the spoofed Claude Code version current (new models require a minimum CLI version).
   // Refresh in the background: the request uses the version already known, so an
@@ -785,6 +802,10 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     // per provider; the default set is 429/403/502/503.
     const rotateStatuses = resolveProxyRotateStatuses(proxyOptions?.proxyRotateStatuses);
     const providerId = normalizeString(proxyOptions?.providerId) || normalizeString(options?.providerId);
+    const declaredFirstTokenMs = Number(proxyOptions?.proxyFallbackTimeoutMs);
+    const firstTokenTimeoutMs = Number.isFinite(declaredFirstTokenMs) && declaredFirstTokenMs > 0
+      ? declaredFirstTokenMs
+      : 0;
 
     let lastError = null;
     let lastResponse = null;
@@ -809,6 +830,11 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
 
     const runPass = async (candidates, pass) => {
       const phaseDeadline = Date.now() + phaseBudgetMs;
+      // First-token fallback only makes sense when there is another proxy to
+      // move to, and only for streaming requests: a non-streaming generation
+      // has no first token, so its first byte is the whole answer.
+      const requestStreams = options?.stream === true || requestBodyStreams(options?.body);
+      const firstTokenFallbackEnabled = firstTokenTimeoutMs > 0 && candidates.length > 1;
 
       for (let i = 0; i < candidates.length; i++) {
         if (options.signal?.aborted) {
@@ -816,9 +842,13 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
             ? options.signal.reason
             : Object.assign(new Error("aborted"), { name: "AbortError" });
         }
+        // The whole phase budget is shared; once it is spent, stop instead of
+        // aborting an untried candidate and wrongly marking it as failed.
+        if (Date.now() >= phaseDeadline) break;
         const candidate = candidates[i];
         const curProxyUrl = normalizeString(candidate.proxyUrl);
         const curRotateLink = candidate.rotateLink || candidate.proxyPool?.rotateLink || candidate.proxyPool?.rotateUrl || "";
+        const attemptStartedAt = Date.now();
 
         // Check noProxy for this candidate
         if (candidate.noProxy && shouldBypassByNoProxy(targetUrl, candidate.noProxy)) {
@@ -841,9 +871,19 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
         const leftCandidates = Math.max(1, candidates.length - i);
         const sliceMs = Math.max(5000, Math.floor(remaining / leftCandidates));
         const candidateBudgetMs = Math.min(remaining, sliceMs);
+        // The provider's first-token budget also bounds connect + headers for
+        // this candidate, so a slow handshake switches just as a slow model.
+        const effectiveBudgetMs = firstTokenFallbackEnabled && requestStreams
+          ? Math.min(candidateBudgetMs, firstTokenTimeoutMs)
+          : candidateBudgetMs;
+        const firstTokenBoundIsBinding = firstTokenFallbackEnabled && requestStreams && firstTokenTimeoutMs <= candidateBudgetMs;
+        let candidateTimedOut = false;
+        let candidateTimedOutByFirstToken = false;
         const candidateTimer = setTimeout(() => {
+          candidateTimedOut = true;
+          candidateTimedOutByFirstToken = firstTokenBoundIsBinding;
           try { candidateCtrl.abort(new Error("fetch connect timeout")); } catch { /* already */ }
-        }, Math.max(0, candidateBudgetMs));
+        }, Math.max(0, effectiveBudgetMs));
         const candidateOptions = { ...options, signal: candidateCtrl.signal };
         // keepAbort=true keeps the outer-signal listener alive for a response we
         // are about to hand back: a client abort while the body is still
@@ -907,6 +947,33 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
             continue;
           }
 
+          // Fallback strategy only: wait for real output (not SSE metadata or
+          // heartbeats) within the provider's budget. An expired candidate is
+          // discarded before anything reaches the client, so the next proxy
+          // can take over the same request.
+          const isOkResponse = res && (res.ok ?? (res.status >= 200 && res.status < 300));
+          const contentType = (res?.headers?.get?.("content-type") || "").toLowerCase();
+          const responseStreams = contentType.includes("text/event-stream") || contentType.includes("application/x-ndjson");
+          if (firstTokenFallbackEnabled && isOkResponse && (requestStreams || responseStreams)) {
+            const firstTokenRemaining = firstTokenTimeoutMs - (Date.now() - attemptStartedAt);
+            const phaseRemaining = phaseDeadline - Date.now();
+            const remainingBudget = Math.min(firstTokenRemaining, phaseRemaining);
+            const gateBoundByFirstToken = firstTokenRemaining <= phaseRemaining;
+            try {
+              res = await gateFirstToken(res, remainingBudget, {
+                provider: providerId || "proxy",
+                rung: i + 1,
+                totalRungs: candidates.length,
+              });
+            } catch (gateError) {
+              if (gateError?.ttftRungExhausted && gateBoundByFirstToken) {
+                try { candidateCtrl.abort(gateError); } catch { /* already */ }
+                gateError.proxyFirstTokenTimeout = true;
+              }
+              throw gateError;
+            }
+          }
+
           const via = res?.headers?.get?.("x-9r-proxy-via");
           dbg("PROXY", `PROXY ROUTING VERIFIED | ${safeTargetHost(targetUrl)} | transport=${adapterCapable && !candidate.vercelRelayUrl ? "adapter" : "undici"} | proxy=${via || safeProxyHost(curProxyUrl)} | status=${res?.status}`);
           return {
@@ -920,6 +987,19 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
           releaseCandidate();
           if (options.signal?.aborted) throw proxyError;
           lastError = proxyError;
+          const isFirstTokenTimeout = firstTokenFallbackEnabled && (
+            proxyError?.proxyFirstTokenTimeout === true ||
+            (candidateTimedOut && candidateTimedOutByFirstToken)
+          );
+          if (isFirstTokenTimeout) {
+            // Mark the slow/failed exit and skip it on later requests until
+            // the 300s recovery job (or a manual test) proves it healthy.
+            // Do not rotate/retry it within this request.
+            const poolId = normalizeString(candidate.id) || normalizeString(candidate.proxyPool?.id);
+            console.warn(`[ProxyFetch] Proxy first-token timeout on ${curProxyUrl} (${firstTokenTimeoutMs}ms); marking error and moving to next candidate proxy`);
+            await markProxyFirstTokenFailure(poolId, firstTokenTimeoutMs);
+            continue;
+          }
           if (curRotateLink) {
             triggerBackgroundRotate(curRotateLink, curProxyUrl, candidate.proxyPool || candidate);
           }

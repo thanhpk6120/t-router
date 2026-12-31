@@ -112,6 +112,9 @@ async function runHeavyStartup() {
     .then(({ startModelCooldownAutoPing }) => startModelCooldownAutoPing())
     .catch((e) => console.log("[ModelCooldown] scheduler start failed:", e.message));
 
+  import("@/lib/network/proxyHealthJob")
+    .catch((e) => console.log("[ProxyRecovery] scheduler start failed:", e.message));
+
   if (hasQuotaAutoPingEnabled(settings)) {
     import("@/shared/services/quotaAutoPing")
       .then(({ startQuotaAutoPing }) => startQuotaAutoPing())

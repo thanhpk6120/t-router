@@ -51,6 +51,7 @@ const CONTENT_KEYS = new Set([
   "output_text",
   "completion",
   "token",
+  "delta",
 ]);
 
 // Event types that announce the turn began rather than emitting output.

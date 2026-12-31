@@ -32,7 +32,7 @@ export function parseProxyShorthand(raw) {
   return str;
 }
 
-function normalizeProxyPoolInput(body = {}) {
+export function normalizeProxyPoolInput(body = {}) {
   const name = typeof body?.name === "string" ? body.name.trim() : "";
   let proxyUrl = typeof body?.proxyUrl === "string" ? body.proxyUrl.trim() : "";
   let rotateLink = typeof body?.rotateLink === "string" ? body.rotateLink.trim() : "";
@@ -103,9 +103,14 @@ export async function GET(request) {
     const isActive = toBoolean(searchParams.get("isActive"));
     const includeUsage = searchParams.get("includeUsage") === "true";
     const idsOnly = searchParams.get("idsOnly") === "true";
-    const search = (searchParams.get("search") || "").trim().toLowerCase();
+    const searchRaw = (searchParams.get("search") || "").trim();
+    const search = searchRaw.toLowerCase();
     const statusRaw = searchParams.get("status") || "";
-    const status = ["active", "inactive", "failed"].includes(statusRaw) ? statusRaw : null;
+    const STATUS_ALIASES = { enabled: "active", disabled: "inactive" };
+    const statusInput = STATUS_ALIASES[statusRaw] || statusRaw;
+    const status = ["active", "inactive", "failed"].includes(statusInput) ? statusInput : null;
+    const sort = searchParams.get("sort") || "updatedAt";
+    const dir = searchParams.get("dir") || "desc";
     const hasPage = searchParams.has("page") || searchParams.has("pageSize");
     const page = Math.max(1, Number.parseInt(searchParams.get("page") || "1", 10) || 1);
     const pageSizeRaw = Number.parseInt(searchParams.get("pageSize") || "", 10);
@@ -114,6 +119,40 @@ export async function GET(request) {
     const filter = {};
     if (isActive !== undefined) {
       filter.isActive = isActive;
+    }
+
+    // Paged branch: SQL WHERE/ORDER/LIMIT/OFFSET, decrypts only the page.
+    // Falls back to the legacy in-JS path when the helper is absent (older
+    // callers/tests that only mock getProxyPools) or isActive narrows.
+    if (hasPage && !idsOnly && isActive === undefined) {
+      let paged = null;
+      try {
+        const models = await import("@/models");
+        if (typeof models.listProxyPoolsPage === "function") {
+          paged = await models.listProxyPoolsPage({ page, pageSize, search: searchRaw, status: statusInput, sort, dir });
+        }
+      } catch {
+        // Legacy mocks without the paged helper keep working through the JS path.
+      }
+      if (paged) {
+        let pagePools = paged.proxyPools;
+        if (includeUsage) {
+          const connections = await getProviderConnections();
+          const usageMap = buildUsageMap(connections);
+          pagePools = pagePools.map((pool) => ({
+            ...pool,
+            boundConnectionCount: usageMap.get(pool.id) || 0,
+          }));
+        }
+        return NextResponse.json({
+          proxyPools: pagePools,
+          total: paged.total,
+          activeCount: paged.activeCount,
+          failedCount: paged.failedCount,
+          page: paged.page ?? page,
+          pageSize: paged.pageSize ?? pageSize,
+        });
+      }
     }
 
     let proxyPools = await getProxyPools(filter);

@@ -178,9 +178,104 @@ export async function getProxyPools(filter = {}) {
   return list;
 }
 
+// SQL-side paged listing for the dashboard table. JSON fields are read with
+// json_extract (guarded by json_valid so a corrupt legacy row cannot throw);
+// rows outside the requested page are never decrypted.
+const POOL_SORT_COLUMNS = {
+  updatedAt: "updatedAt",
+  name: "LOWER(CASE WHEN json_valid(data) THEN json_extract(data, '$.name') END)",
+  testStatus: "testStatus",
+  lastTestedAt: "CASE WHEN json_valid(data) THEN json_extract(data, '$.lastTestedAt') END",
+};
+
+function escapeLike(value) {
+  return String(value).replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+export async function listProxyPoolsPage({
+  page = 1,
+  pageSize = 50,
+  search = "",
+  status = "",
+  sort = "updatedAt",
+  dir = "desc",
+} = {}) {
+  const db = await getAdapter();
+  ensureDirectPool(db);
+
+  const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+  const safeSize = Math.min(200, Math.max(1, Number.parseInt(pageSize, 10) || 50));
+
+  const where = [];
+  const params = [];
+  if (status === "active" || status === "enabled") {
+    where.push("isActive = 1");
+  } else if (status === "inactive" || status === "disabled") {
+    where.push("(isActive IS NULL OR isActive <> 1)");
+  } else if (status === "failed") {
+    where.push(`(testStatus = 'error' OR (CASE WHEN json_valid(data) THEN json_extract(data, '$.healthStatus') END) = 'failed')`);
+  }
+
+  const term = typeof search === "string" ? search.trim() : "";
+  if (term) {
+    const like = `%${escapeLike(term)}%`;
+    const proxyUrl = "CASE WHEN json_valid(data) THEN json_extract(data, '$.proxyUrl') END";
+    // Match only the host/port portion of proxyUrl (after any userinfo '@'),
+    // so searching never matches against the stored password.
+    const hostPort = `(CASE WHEN instr(${proxyUrl}, '@') > 0 THEN substr(${proxyUrl}, instr(${proxyUrl}, '@') + 1) ELSE ${proxyUrl} END)`;
+    const name = "CASE WHEN json_valid(data) THEN json_extract(data, '$.name') END";
+    const rotateLink = "CASE WHEN json_valid(data) THEN json_extract(data, '$.rotateLink') END";
+    where.push(`(${name} LIKE ? ESCAPE '\\' OR ${hostPort} LIKE ? ESCAPE '\\' OR ${rotateLink} LIKE ? ESCAPE '\\')`);
+    params.push(like, like, like);
+  }
+
+  const whereSql = where.length ? ` WHERE ${where.join(" AND ")}` : "";
+  const total = db.get(`SELECT COUNT(*) AS n FROM proxyPools${whereSql}`, params)?.n ?? 0;
+  // Global counts (pre search/status filter) so toolbar badges stay meaningful.
+  const activeCount = db.get(`SELECT COUNT(*) AS n FROM proxyPools WHERE isActive = 1`)?.n ?? 0;
+  const failedCount = db.get(
+    `SELECT COUNT(*) AS n FROM proxyPools WHERE testStatus = 'error' OR (CASE WHEN json_valid(data) THEN json_extract(data, '$.healthStatus') END) = 'failed'`
+  )?.n ?? 0;
+
+  const sortCol = POOL_SORT_COLUMNS[sort] || POOL_SORT_COLUMNS.updatedAt;
+  const direction = String(dir).toLowerCase() === "asc" ? "ASC" : "DESC";
+  const offset = (safePage - 1) * safeSize;
+  const rows = db.all(
+    `SELECT * FROM proxyPools${whereSql} ORDER BY (id = 'direct') DESC, ${sortCol} ${direction}, id ASC LIMIT ? OFFSET ?`,
+    [...params, safeSize, offset]
+  );
+
+  return {
+    proxyPools: rows.map(rowToPool),
+    total,
+    activeCount,
+    failedCount,
+    page: safePage,
+    pageSize: safeSize,
+  };
+}
+
 export async function getProxyPoolById(id) {
   const db = await getAdapter();
   return rowToPool(db.get(`SELECT * FROM proxyPools WHERE id = ?`, [id]));
+}
+
+// Bulk activate/deactivate without decrypting/re-encrypting every data blob.
+export async function setProxyPoolsActive(ids, isActive) {
+  if (!Array.isArray(ids) || !ids.length) return 0;
+  const db = await getAdapter();
+  const now = new Date().toISOString();
+  let changes = 0;
+  for (let i = 0; i < ids.length; i += 500) {
+    const chunk = ids.slice(i, i + 500);
+    const marks = chunk.map(() => "?").join(",");
+    const info = db.run(
+      `UPDATE proxyPools SET isActive = ?, updatedAt = ? WHERE id IN (${marks})`,
+      [isActive ? 1 : 0, now, ...chunk]
+    );
+    changes += info?.changes ?? 0;
+  }
+  return changes;
 }
 
 export async function isDirectProxyActive() {
@@ -216,6 +311,57 @@ export async function createProxyPool(data) {
   };
   upsert(db, pool);
   return pool;
+}
+
+// Batch insert in ONE transaction. Dedupes against existing rows (decrypted
+// proxyUrl + noProxy) and within the incoming batch; skips duplicates.
+export async function createProxyPoolsBatch(items = []) {
+  const db = await getAdapter();
+  ensureDirectPool(db);
+  const now = new Date().toISOString();
+  let created = 0;
+  let skipped = 0;
+  const list = Array.isArray(items) ? items : [];
+  db.transaction(() => {
+    const existing = new Set(
+      db.all(`SELECT * FROM proxyPools`)
+        .map(rowToPool)
+        .map((p) => `${(p.proxyUrl || "").trim()}|||${(p.noProxy || "").trim()}`)
+    );
+    for (const data of list) {
+      const proxyUrl = typeof data?.proxyUrl === "string" ? data.proxyUrl.trim() : "";
+      const noProxy = typeof data?.noProxy === "string" ? data.noProxy.trim() : "";
+      const key = `${proxyUrl}|||${noProxy}`;
+      if (!proxyUrl || existing.has(key)) {
+        skipped += 1;
+        continue;
+      }
+      const pool = {
+        id: data.id || uuidv4(),
+        name: data.name,
+        proxyUrl,
+        noProxy,
+        rotateLink: data.rotateLink || "",
+        type: data.type || "http",
+        isActive: data.isActive !== undefined ? data.isActive : true,
+        strictProxy: data.strictProxy === true,
+        autoRotate: data.autoRotate !== undefined ? Boolean(data.autoRotate) : true,
+        minIntervalSeconds: data.minIntervalSeconds !== undefined ? Number(data.minIntervalSeconds) : 60,
+        maxIntervalSeconds: data.maxIntervalSeconds !== undefined ? Number(data.maxIntervalSeconds) : 1800,
+        failedIpCacheSize: data.failedIpCacheSize !== undefined ? Number(data.failedIpCacheSize) : 10,
+        testStatus: data.testStatus || "unknown",
+        lastRotatedAt: data.lastRotatedAt || null,
+        lastRotateResponse: data.lastRotateResponse || null,
+        lastError: data.lastError || null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      upsert(db, pool);
+      existing.add(key);
+      created += 1;
+    }
+  });
+  return { created, skipped };
 }
 
 export async function updateProxyPool(id, data) {

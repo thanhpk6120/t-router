@@ -197,6 +197,9 @@ export class BaseExecutor {
           headers,
           body: bodyStr,
           signal: mergedSignal,
+          // Lets proxyFetch apply the fallback first-token gate only to
+          // streaming requests; non-streaming generations have no first token.
+          stream: stream === true,
           // Carries this provider's connect timeout into the proxy rotation so
           // the whole proxy phase is sized from the real per-attempt budget
           // (e.g. qoder's 120s) instead of the 60s global default.

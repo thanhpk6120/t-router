@@ -62,6 +62,28 @@ export function resetProxyRotation(providerId) {
   rotateState.delete(providerId);
 }
 
+// A proxy that missed the provider's fallback first-token budget is marked
+// failed so later requests skip it. The recovery job (and any manual test)
+// flips testStatus back to "active" once the proxy answers again.
+export async function markProxyPoolFirstTokenTimeout(poolId, timeoutMs) {
+  if (!poolId || poolId === "direct") return;
+  const seconds = Math.round(Number(timeoutMs || 0) / 1000);
+  try {
+    const { updateProxyPool } = await import("../db/repos/proxyPoolsRepo.js");
+    await updateProxyPool(poolId, {
+      testStatus: "error",
+      firstTokenTimeout: true,
+      lastError: `First-token timeout after ${seconds || 0}s`,
+    });
+  } catch {
+    // fail-open: marking is bookkeeping, never a reason to break the request
+  }
+}
+
+function isFailedPool(pool) {
+  return pool?.firstTokenTimeout === true;
+}
+
 /**
  * Same ordering as pickProxyPoolId, but non-mutating: it reports the pool the
  * NEXT request would go to without advancing the rotation cursor. Used by the
@@ -130,7 +152,7 @@ function buildCandidateProxies(primaryPool, otherPools = [], proxySource = "both
  * across every usable active pool.
  */
 export function resolveRotationPoolIds(allPools, selectedIds, proxySource = "both") {
-  let sourcePools = (allPools || []).filter((p) => p && p.id && p.proxyUrl);
+  let sourcePools = (allPools || []).filter((p) => p && p.id && p.proxyUrl && !isFailedPool(p));
   if (proxySource === "static") {
     const staticOnly = sourcePools.filter((p) => !p.rotateLink && !p.rotateUrl);
     if (staticOnly.length > 0) sourcePools = staticOnly;
@@ -285,7 +307,7 @@ export async function resolveConnectionProxyConfig(
       if (isValidPool) {
         const proxySource = providerSpecificData?.proxySource || "both";
         const allActivePools = typeof getProxyPools === "function" ? await getProxyPools({ isActive: true }).catch(() => []) : [];
-        let otherPools = allActivePools.filter((p) => p && p.id !== proxyPool.id && p.id !== "direct" && p.proxyUrl !== "direct");
+        let otherPools = allActivePools.filter((p) => p && p.id !== proxyPool.id && p.id !== "direct" && p.proxyUrl !== "direct" && !isFailedPool(p));
         if (proxySource === "static") {
           otherPools = otherPools.filter((p) => !p.rotateLink && !p.rotateUrl);
         } else if (proxySource === "rotating") {

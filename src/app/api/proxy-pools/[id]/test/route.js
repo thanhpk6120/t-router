@@ -33,6 +33,7 @@ export async function POST(request, { params }) {
     // lastError — it must never flip the operator's manual isActive toggle.
     await updateProxyPool(id, {
       testStatus: result.ok ? "active" : "error",
+      ...(result.ok ? { firstTokenTimeout: false, healthStatus: "healthy" } : {}),
       lastTestedAt: now,
       lastError: result.ok ? null : (result.error || `Proxy test failed with status ${result.status}`),
       ...(exitIp ? { lastExitIp: exitIp, lastExitIpAt: now } : {}),

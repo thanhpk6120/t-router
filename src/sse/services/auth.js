@@ -4,6 +4,7 @@ import { triggerBackgroundRotate } from "open-sse/utils/proxyFetch.js";
 import { resolveConnectionProxyConfig, pickProxyPoolId, resolveRotationPoolIds, resolveProviderLevelProxyPoolId, resolveEffectiveProxyPoolId } from "@/lib/network/connectionProxy";
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil, connectionHealthTier, pickWindowedLru, shouldStampUnavailable, lastUsedOverlay, stampLastUsedOverlay, MODEL_LOCK_PREFIX, MODEL_LOCK_ALL } from "open-sse/services/accountFallback.js";
 import { MAX_RATE_LIMIT_COOLDOWN_MS, BALANCED_WINDOW_SIZE, UNAVAILABLE_LABEL_MIN_COOLDOWN_MS, SUSPECT_PROBATION_MS, SMALL_FLEET_RESCUE_MAX_CONNECTIONS, SMALL_FLEET_RESCUE_MAX_WAIT_MS, LAST_USED_FLUSH_DELAY_MS, LAST_USED_FLUSH_MAX_BATCH } from "open-sse/config/errorConfig.js";
+import { proxyFallbackTimeoutMsForOverride } from "open-sse/config/proxyFallback.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import { providerBreakerGate, recordProviderFailure } from "./providerBreaker.js";
@@ -231,12 +232,14 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       // list is meaningless without the pool it applies to, and proxyFetch needs
       // both to decide when to advance.
       const proxyRotateStatuses = override.proxyRotateStatuses || null;
+      const proxyFallbackTimeoutMs = proxyFallbackTimeoutMsForOverride(override);
       return {
         id: "noauth",
         connectionName: "Public",
         isActive: true,
         accessToken: "public",
         proxyRotateStatuses,
+        proxyFallbackTimeoutMs,
         providerId,
         connectionProxyEnabled: resolvedProxy.connectionProxyEnabled,
         connectionProxyUrl: resolvedProxy.connectionProxyUrl,
@@ -265,6 +268,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
           candidateProxies: resolvedProxy.candidateProxies,
           rotateLink: resolvedProxy.proxyPool?.rotateLink || resolvedProxy.proxyPool?.rotateUrl || "",
           proxyRotateStatuses,
+          proxyFallbackTimeoutMs,
         },
       };
     }
@@ -604,6 +608,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       proxyPayload = { ...proxyPayload, proxyPoolId: effectivePoolId };
     }
 
+    const proxyFallbackTimeoutMs = proxyFallbackTimeoutMsForOverride(providerOverride);
     const resolvedProxy = await resolveConnectionProxyConfig({
       ...proxyPayload,
       proxyIntended: proxyConfigured,
@@ -626,6 +631,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       // Rotate-on-status policy travels with the candidate pool (see the no-auth
       // branch above): proxyFetch needs both to know when to advance.
       proxyRotateStatuses: providerOverride.proxyRotateStatuses || null,
+      proxyFallbackTimeoutMs,
       providerId,
       connectionProxyEnabled: resolvedProxy.connectionProxyEnabled,
       connectionProxyUrl: resolvedProxy.connectionProxyUrl,
@@ -655,6 +661,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
         candidateProxies: resolvedProxy.candidateProxies,
         rotateLink: resolvedProxy.proxyPool?.rotateLink || resolvedProxy.proxyPool?.rotateUrl || "",
         proxyRotateStatuses: providerOverride.proxyRotateStatuses || null,
+        proxyFallbackTimeoutMs,
       },
       connectionId: connection.id,
       // Eligible accounts left for this request. Executors use it to tell whether an

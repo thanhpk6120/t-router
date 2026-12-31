@@ -7,6 +7,13 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.6.5-pro.43-t.4 (2026-12-31)
+
+- Added persistent per-connection/model cooldown + auto-ping: configured upstream statuses (default `429, 404, 502, 503`, editable in Profile Settings) temporarily skip the model across direct chat, System One, combos and Smart Router; blocked calls return HTTP 429 with `Retry-After` and next probe time, while a background job probes due models every 300s and reactivates them on success.
+- Upgraded Proxy Pool management: SQL-side pagination/search/sort/counts (`listProxyPoolsPage`, lazy decrypt of current page only), table UI with masked credentials, inline row editing, server-side bulk actions (`POST /api/proxy-pools/bulk`) and batch import (`POST /api/proxy-pools/import`); bulk rotate runs as a background job with concurrency and progress polling.
+- Added provider-level fallback proxy first-token timeout: `First-token timeout (s)` (default 10s, `0` disables) under Rotation Strategy `fallback`; streaming requests measure real first output (Responses API `delta` included), switch to the next proxy when the deadline/connection is slow, mark the timed-out pool with `firstTokenTimeout`, and a 300s recovery job re-tests it. Non-streaming requests keep the normal connect timeout; first-token metrics stay in-memory.
+- Review Gate hardening: first-token timeout no longer misclassifies shared phase-budget expiry, failed-pool filtering is scoped to first-token-timeout pools, manual test/health check clears the timeout flag, and concurrent bulk-rotate starts are serialized.
+
 ## 0.6.5-pro.43-t.3 (2026-12-29)
 
 - Fixed System One ignoring provider/proxy-pool configuration: `handleSystemoneCore` now resolves `proxyOptions` from the selected credentials and sends upstream requests through `proxyAwareFetch`, matching the chat pipeline (covers direct `/v1/systemone`, `kind="systemone"` combos, and Smart Router).
