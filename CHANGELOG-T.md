@@ -7,6 +7,13 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.6.5-pro.43-t.7 (2027-01-01)
+
+- Redesigned `/dashboard/proxy-pools` into a compact single-line table with zero horizontal or vertical scroll at `1366×768`: widened layout (`max-w-none`), `table-fixed` with `<colgroup>` sizing, single-row toolbar, default `pageSize = 10`, `compact` `Pagination` prop, uniform single-line rows, and color-coded status dot prioritizing `healthStatus === "failed"`.
+- Added latest proxy latency tracking and sortable **Latency** column for both test/health checks (persisted as `lastLatencyMs`/`lastLatencyAt`/`lastLatencySource: "check"`, including failure/timeout durations) and live requests (in-memory `globalThis.__trouterProxyLatency`, covering `runPass`, `vercelRelayUrl`, `shouldBypassMitmDns`, and single-candidate pools). `GET /api/proxy-pools` merges the freshest latency before sorting/paging when sorting by `lastLatencyMs`.
+- Standardized proxy list ordering to newest-first (`createdAt DESC`, `id ASC` tie-break, `NULL` last when sorting by latency, `direct` pinned first on tables/dropdowns) across `proxyPoolsRepo.js`, `GET /api/proxy-pools`, `/dashboard/proxy-pools`, and `ProviderProxyCard.js`.
+- Fixed multi-`@` legacy URL search consistency across SQL and JS paths (pre-counting via `lastIndexOf("@")` when matched rows contain multiple `@`) and added `setPage(1)` on status filter change.
+
 ## 0.6.5-pro.43-t.6 (2026-12-31)
 
 - Isolated System One proxy cooldown scope from chat in `open-sse/utils/proxyFetch.js` (`cooldownScope`, keyed as `${scope}\0${targetHost}\0${proxyIdentity}`, default `"default"`) and passed `cooldownScope: "systemone"` from `open-sse/handlers/systemoneCore.js`. Healthy System One responses (e.g. `opencode/jev-1.13-free`) no longer clear chat `429` cooldowns on the same host (and vice versa), while `evictProxyDispatcher()` still clears all scopes on IP rotation.
