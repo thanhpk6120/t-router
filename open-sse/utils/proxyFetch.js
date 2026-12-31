@@ -88,15 +88,20 @@ function proxyIdentityKey(proxyUrl) {
   return createHash("sha256").update(normalized).digest("hex").slice(0, 24);
 }
 
-function cooldownKey(targetHost, proxyUrl) {
-  const id = proxyIdentityKey(proxyUrl);
-  if (!targetHost || !id) return "";
-  return `${targetHost}\0${id}`;
+function normalizeCooldownScope(proxyOptions, options) {
+  const raw = normalizeString(proxyOptions?.cooldownScope ?? options?.cooldownScope);
+  return raw || "default";
 }
 
-function getProxyHostCooldownExpiry(targetHost, proxyUrl, now = Date.now()) {
+function cooldownKey(targetHost, proxyUrl, scope = "default") {
+  const id = proxyIdentityKey(proxyUrl);
+  if (!targetHost || !id) return "";
+  return `${scope || "default"}\0${targetHost}\0${id}`;
+}
+
+function getProxyHostCooldownExpiry(targetHost, proxyUrl, now = Date.now(), scope = "default") {
   if (!targetHost || !proxyUrl) return 0;
-  const key = cooldownKey(targetHost, proxyUrl);
+  const key = cooldownKey(targetHost, proxyUrl, scope);
   if (!key) return 0;
   const expiresAt = proxyHostCooldowns.get(key);
   if (!expiresAt) return 0;
@@ -107,9 +112,9 @@ function getProxyHostCooldownExpiry(targetHost, proxyUrl, now = Date.now()) {
   return expiresAt;
 }
 
-function markProxyHostCooldown(targetHost, proxyUrl, ttlMs = PROXY_HOST_COOLDOWN_DEFAULT_MS) {
+function markProxyHostCooldown(targetHost, proxyUrl, ttlMs = PROXY_HOST_COOLDOWN_DEFAULT_MS, scope = "default") {
   if (!targetHost || !proxyUrl) return;
-  const key = cooldownKey(targetHost, proxyUrl);
+  const key = cooldownKey(targetHost, proxyUrl, scope);
   if (!key) return;
   const now = Date.now();
   const clampedMs = Math.min(
@@ -128,9 +133,9 @@ function markProxyHostCooldown(targetHost, proxyUrl, ttlMs = PROXY_HOST_COOLDOWN
   proxyHostCooldowns.set(key, now + clampedMs);
 }
 
-function clearProxyHostCooldown(targetHost, proxyUrl) {
+function clearProxyHostCooldown(targetHost, proxyUrl, scope = "default") {
   if (!targetHost || !proxyUrl) return;
-  const key = cooldownKey(targetHost, proxyUrl);
+  const key = cooldownKey(targetHost, proxyUrl, scope);
   if (key) proxyHostCooldowns.delete(key);
 }
 
@@ -877,6 +882,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
   // known-bad or currently mid-rotation — healthy candidates keep their
   // relative order, so the operator's "rotating first" rule survives.
   const targetHost = safeTargetHost(targetUrl);
+  const cooldownScope = normalizeCooldownScope(proxyOptions, options);
   let candidateList = buildProxyCandidateList(proxyOptions, proxyUrl);
   let allCoolingDown = false;
   if (candidateList.length > 1) {
@@ -887,7 +893,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
         c,
         idx,
         bad: isProxyBadOrRefreshing(pUrl),
-        coolExp: getProxyHostCooldownExpiry(targetHost, pUrl, now),
+        coolExp: getProxyHostCooldownExpiry(targetHost, pUrl, now, cooldownScope),
       };
     });
     withMeta.sort((a, b) => {
@@ -1046,7 +1052,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
           // request was malformed: rotate that proxy's IP and try the next one.
           if (res && rotateStatuses.includes(res.status)) {
             if (!curRotateLink) {
-              markProxyHostCooldown(targetHost, curProxyUrl || candidate.vercelRelayUrl, resolveCooldownMsForStatus(res));
+              markProxyHostCooldown(targetHost, curProxyUrl || candidate.vercelRelayUrl, resolveCooldownMsForStatus(res), cooldownScope);
             }
             if (curRotateLink) {
               triggerBackgroundRotate(curRotateLink, curProxyUrl, candidate.proxyPool || candidate);
@@ -1089,7 +1095,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
             }
           }
 
-          clearProxyHostCooldown(targetHost, curProxyUrl || candidate.vercelRelayUrl);
+          clearProxyHostCooldown(targetHost, curProxyUrl || candidate.vercelRelayUrl, cooldownScope);
           const via = res?.headers?.get?.("x-9r-proxy-via");
           dbg("PROXY", `PROXY ROUTING VERIFIED | ${safeTargetHost(targetUrl)} | transport=${adapterCapable && !candidate.vercelRelayUrl ? "adapter" : "undici"} | proxy=${via || safeProxyHost(curProxyUrl)} | status=${res?.status}`);
           return {
@@ -1109,7 +1115,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
           );
           const isLocalDepError = proxyError?.name === "OpencodeTlsUnavailableError";
           if (!curRotateLink && !isSharedBudgetExpiry && !isLocalDepError) {
-            markProxyHostCooldown(targetHost, curProxyUrl || candidate.vercelRelayUrl, PROXY_HOST_COOLDOWN_ERROR_MS);
+            markProxyHostCooldown(targetHost, curProxyUrl || candidate.vercelRelayUrl, PROXY_HOST_COOLDOWN_ERROR_MS, cooldownScope);
           }
           const isFirstTokenTimeout = firstTokenFallbackEnabled && (
             proxyError?.proxyFirstTokenTimeout === true ||

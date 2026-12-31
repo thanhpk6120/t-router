@@ -7,6 +7,11 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.6.5-pro.43-t.6 (2026-12-31)
+
+- Isolated System One proxy cooldown scope from chat in `open-sse/utils/proxyFetch.js` (`cooldownScope`, keyed as `${scope}\0${targetHost}\0${proxyIdentity}`, default `"default"`) and passed `cooldownScope: "systemone"` from `open-sse/handlers/systemoneCore.js`. Healthy System One responses (e.g. `opencode/jev-1.13-free`) no longer clear chat `429` cooldowns on the same host (and vice versa), while `evictProxyDispatcher()` still clears all scopes on IP rotation.
+- Added bidirectional scope-isolation tests in `tests/unit/proxy-latency-cooldown.test.js` and verified `handleSystemoneCore` passes `cooldownScope: "systemone"` in `tests/unit/systemone-proxy.test.js`.
+
 ## 0.6.5-pro.43-t.5 (2026-12-31)
 
 - Fixed severe latency spikes (165–244s) when an upstream rate-limits an entire static proxy pool (e.g. `opencode.ai` returning HTTP 429 across all 30 proxies):

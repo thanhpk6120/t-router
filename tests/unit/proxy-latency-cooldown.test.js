@@ -324,4 +324,85 @@ describe("opencodeTlsClient session cache isolation and targeted eviction", () =
     );
     expect(seen).toEqual([candidates[0].proxyUrl]);
   });
+
+  it("isolates systemone cooldown scope from default chat cooldown on the same host", async () => {
+    const candidates = [
+      { proxyUrl: "http://127.0.0.1:48001", id: "sc1", rotateLink: "" },
+      { proxyUrl: "http://127.0.0.1:48002", id: "sc2", rotateLink: "" },
+    ];
+    const chatFail = Object.assign(async (_url, _opts, proxyUrl) => {
+      if (proxyUrl === candidates[0].proxyUrl) return jsonRes(429, { error: "chat limit" });
+      return jsonRes(200);
+    }, { proxyCapable: true });
+    await proxyAwareFetch(
+      "https://shared-host.example.test/inference/openai/v1/chat/completions",
+      { method: "POST", body: "{}", directFetch: chatFail },
+      { proxyIntended: true, directActive: false, candidateProxies: candidates, proxyRotateStatuses: [429] }
+    );
+
+    // System One on the same host is NOT cooled down by chat 429 (still starts at sc1)
+    // and its 200 does NOT clear chat's cooldown on sc1.
+    const sysSeen = [];
+    const sysOk = Object.assign(async (_url, _opts, proxyUrl) => {
+      sysSeen.push(proxyUrl);
+      return jsonRes(200);
+    }, { proxyCapable: true });
+    await proxyAwareFetch(
+      "https://shared-host.example.test/v1/systemone",
+      { method: "POST", body: "{}", directFetch: sysOk },
+      { proxyIntended: true, directActive: false, candidateProxies: candidates, proxyRotateStatuses: [429], cooldownScope: "systemone" }
+    );
+    expect(sysSeen).toEqual([candidates[0].proxyUrl]);
+
+    const chatSeen = [];
+    const chatOk = Object.assign(async (_url, _opts, proxyUrl) => {
+      chatSeen.push(proxyUrl);
+      return jsonRes(200);
+    }, { proxyCapable: true });
+    await proxyAwareFetch(
+      "https://shared-host.example.test/inference/openai/v1/chat/completions",
+      { method: "POST", body: "{}", directFetch: chatOk },
+      { proxyIntended: true, directActive: false, candidateProxies: candidates, proxyRotateStatuses: [429] }
+    );
+    expect(chatSeen).toEqual([candidates[1].proxyUrl]);
+
+    // Reverse direction: systemone 429 does NOT cool down chat, and chat 200 does NOT clear systemone cooldown.
+    const revCandidates = [
+      { proxyUrl: "http://127.0.0.1:48011", id: "rv1", rotateLink: "" },
+      { proxyUrl: "http://127.0.0.1:48012", id: "rv2", rotateLink: "" },
+    ];
+    const sysFail = Object.assign(async (_url, _opts, proxyUrl) => {
+      if (proxyUrl === revCandidates[0].proxyUrl) return jsonRes(429, { error: "sys limit" });
+      return jsonRes(200);
+    }, { proxyCapable: true });
+    await proxyAwareFetch(
+      "https://rev-host.example.test/v1/systemone",
+      { method: "POST", body: "{}", directFetch: sysFail },
+      { proxyIntended: true, directActive: false, candidateProxies: revCandidates, proxyRotateStatuses: [429], cooldownScope: "systemone" }
+    );
+
+    const revChatSeen = [];
+    const revChatOk = Object.assign(async (_url, _opts, proxyUrl) => {
+      revChatSeen.push(proxyUrl);
+      return jsonRes(200);
+    }, { proxyCapable: true });
+    await proxyAwareFetch(
+      "https://rev-host.example.test/inference/openai/v1/chat/completions",
+      { method: "POST", body: "{}", directFetch: revChatOk },
+      { proxyIntended: true, directActive: false, candidateProxies: revCandidates, proxyRotateStatuses: [429] }
+    );
+    expect(revChatSeen).toEqual([revCandidates[0].proxyUrl]);
+
+    const revSysSeen = [];
+    const revSysOk = Object.assign(async (_url, _opts, proxyUrl) => {
+      revSysSeen.push(proxyUrl);
+      return jsonRes(200);
+    }, { proxyCapable: true });
+    await proxyAwareFetch(
+      "https://rev-host.example.test/v1/systemone",
+      { method: "POST", body: "{}", directFetch: revSysOk },
+      { proxyIntended: true, directActive: false, candidateProxies: revCandidates, proxyRotateStatuses: [429], cooldownScope: "systemone" }
+    );
+    expect(revSysSeen).toEqual([revCandidates[1].proxyUrl]);
+  });
 });

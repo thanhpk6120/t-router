@@ -1,7 +1,8 @@
 import http from "node:http";
 import net from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleSystemoneCore } from "../../open-sse/handlers/systemoneCore.js";
+import * as proxyFetchMod from "../../open-sse/utils/proxyFetch.js";
 import { buildCredentialProxyOptions } from "../../open-sse/utils/proxyOptions.js";
 
 const servers = [];
@@ -102,5 +103,39 @@ describe("System One proxy routing", () => {
     expect(proxyHits.length).toBeGreaterThan(0);
     expect(originHits).toEqual(["/"]);
     expect(await result.response.json()).toEqual({ answers: { route: "ok" } });
+  });
+
+  it("passes cooldownScope 'systemone' to proxyAwareFetch", async () => {
+    const spy = vi.spyOn(proxyFetchMod, "proxyAwareFetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ answers: { route: "ok" } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    );
+    try {
+      const result = await handleSystemoneCore({
+        body: { state: "s", questions: { route: { type: "choice" } } },
+        modelInfo: { provider: "opencode", model: "jev-1.13-free" },
+        credentials: {
+          apiKey: "public",
+          accessToken: "public",
+          connectionName: "Public",
+          providerId: "opencode",
+          providerSpecificData: {
+            baseUrl: "http://127.0.0.1:19999",
+            connectionProxyEnabled: true,
+            connectionProxyUrl: "http://127.0.0.1:18888",
+            proxyIntended: true,
+            directActive: false,
+          },
+        },
+        log: {},
+      });
+      expect(result.success).toBe(true);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0][2]).toMatchObject({ cooldownScope: "systemone" });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

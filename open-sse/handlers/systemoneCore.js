@@ -129,7 +129,12 @@ export async function handleSystemoneCore({
 
   log?.debug?.("SYSTEMONE", `${provider.toUpperCase()} | ${model}`);
 
-  const proxyOptions = buildCredentialProxyOptions(credentials, provider);
+  const proxyOptions = {
+    ...buildCredentialProxyOptions(credentials, provider),
+    // Isolate System One cooldown from chat so healthy System One models
+    // (e.g. jev-1.13-free) do not clear or inherit chat 429 cooldowns on the same host.
+    cooldownScope: "systemone",
+  };
   if (proxyOptions.connectionProxyEnabled && proxyOptions.connectionProxyUrl) {
     log?.info?.("PROXY", `${provider}/${model} · ${credentials?.connectionName || "unknown"} · proxy ${maskProxyUrl(proxyOptions.connectionProxyUrl).replace(/^https?:\/\//, "")}`);
   }
