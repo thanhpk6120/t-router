@@ -82,6 +82,7 @@ export default function ProfilePage() {
   const [loginOffOpen, setLoginOffOpen] = useState(false);
   const [isShuttingDown, setIsShuttingDown] = useState(false);
   const [settings, setSettings] = useState({ fallbackStrategy: "balanced" });
+  const [modelCooldownInput, setModelCooldownInput] = useState("429, 404, 502, 503");
   const [loading, setLoading] = useState(true);
   const [passwords, setPasswords] = useState({ current: "", new: "", confirm: "" });
   const [passStatus, setPassStatus] = useState({ type: "", message: "" });
@@ -155,6 +156,7 @@ export default function ProfilePage() {
       .then((res) => res.json())
       .then((data) => {
         setSettings(data);
+        setModelCooldownInput(Array.isArray(data?.modelCooldownStatuses) ? data.modelCooldownStatuses.join(", ") : "429, 404, 502, 503");
         setOidcForm({
           authMode: data?.authMode || "password",
           oidcIssuerUrl: data?.oidcIssuerUrl || "",
@@ -406,6 +408,32 @@ export default function ProfilePage() {
       }
     } catch (err) {
       console.error("Failed to update combo member attempt cap:", err);
+    }
+  };
+
+  const updateModelCooldownStatuses = async (value) => {
+    const statuses = [...new Set(value.split(/[\s,;]+/).map((part) => Number(part.trim())).filter((code) => Number.isInteger(code) && code >= 400 && code <= 599))];
+    if (value.trim() && statuses.length === 0) {
+      setModelCooldownInput(Array.isArray(settings.modelCooldownStatuses) ? settings.modelCooldownStatuses.join(", ") : "429, 404, 502, 503");
+      return;
+    }
+    try {
+      const res = await fetch("/api/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modelCooldownStatuses: statuses }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setModelCooldownInput(Array.isArray(settings.modelCooldownStatuses) ? settings.modelCooldownStatuses.join(", ") : "429, 404, 502, 503");
+        return;
+      }
+      const saved = Array.isArray(data?.modelCooldownStatuses) ? data.modelCooldownStatuses : statuses;
+      setSettings((prev) => ({ ...prev, modelCooldownStatuses: saved }));
+      setModelCooldownInput(saved.join(", "));
+    } catch (err) {
+      setModelCooldownInput(Array.isArray(settings.modelCooldownStatuses) ? settings.modelCooldownStatuses.join(", ") : "429, 404, 502, 503");
+      console.error("Failed to update model cooldown statuses:", err);
     }
   };
 
@@ -719,6 +747,7 @@ export default function ProfilePage() {
       if (!res.ok) return;
       const data = await res.json();
       setSettings(data);
+      setModelCooldownInput(Array.isArray(data?.modelCooldownStatuses) ? data.modelCooldownStatuses.join(", ") : "429, 404, 502, 503");
     } catch (err) {
       console.error("Failed to reload settings:", err);
     }
@@ -2006,6 +2035,29 @@ export default function ProfilePage() {
                 : settings.comboStrategy === "fallback"
                   ? " Combos always start with their first model."
                   : " Combos start with their first model, except pairs with an injection rotate their starting model per request."}
+            </p>
+          </div>
+        </Card>
+
+        {/* Model cooldown */}
+        <Card>
+          <div className="flex items-center gap-3 mb-4">
+            <div className="p-2 rounded-lg bg-amber-500/10 text-amber-500 shrink-0">
+              <span className="material-symbols-outlined text-[20px]">timer</span>
+            </div>
+            <h3 className="text-base sm:text-lg font-semibold">Model cooldown</h3>
+          </div>
+          <div className="flex flex-col gap-2">
+            <label className="font-medium text-sm sm:text-base">Cooldown HTTP statuses</label>
+            <Input
+              value={modelCooldownInput}
+              onChange={(e) => setModelCooldownInput(e.target.value)}
+              onBlur={(e) => updateModelCooldownStatuses(e.target.value)}
+              disabled={loading}
+              placeholder="429, 404, 502, 503"
+            />
+            <p className="text-xs sm:text-sm text-text-muted">
+              Failed chat/System One calls with these statuses skip the connection/model for 300 seconds, then probe automatically. Leave empty to disable.
             </p>
           </div>
         </Card>

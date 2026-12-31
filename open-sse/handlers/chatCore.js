@@ -73,7 +73,7 @@ async function resolveReaEnabled(optIn) {
   }
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, accountChanged = false, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, promptInjects, briefLevel, customPromptEnabled, customPrompt, customPromptPairs, reaAllowEnabled, reaEnabled, onRtkStats, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, externalSignal, requestId = null }) {
+export async function handleChatCore({ body, modelInfo, credentials, accountChanged = false, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, promptInjects, briefLevel, customPromptEnabled, customPrompt, customPromptPairs, reaAllowEnabled, reaEnabled, onRtkStats, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, externalSignal, healthCheck = false, transportFormatOverride, requestId = null }) {
   const { provider, model } = modelInfo;
   // One budget for the whole client request: the caller stamps
   // clientRawRequest.requestStartedAt once, so a combo of N members and
@@ -104,7 +104,8 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
   // /chat/completions), so without this guard a claude-format request would wrongly
   // route kimi to /messages.
   const modelSupportedFormats = getModelSupportedFormats(alias, model);
-  const runtimeTransport = resolveTransport(provider, sourceFormat);
+  const transportFormat = transportFormatOverride || sourceFormat;
+  const runtimeTransport = resolveTransport(provider, transportFormat);
   // Per-model guard: when a model declares supportedFormats, only use the
   // sourceFormat-matched transport if that format is declared (opencode-go models
   // differ — kimi/glm only do /chat/completions). Undeclared models keep the
@@ -116,7 +117,7 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
   // translated to the Responses body (`input`) yet POSTed to the default Chat
   // Completions URL, and upstream rejects it: "unknown parameter `input`".
   const modelTargetTransport = modelTargetFormat ? resolveTransport(provider, modelTargetFormat) : null;
-  const useTransport = (!modelSupportedFormats || modelSupportedFormats.includes(sourceFormat))
+  const useTransport = (!modelSupportedFormats || modelSupportedFormats.includes(transportFormat))
     ? runtimeTransport
     : modelTargetTransport;
   // A source-format-matched endpoint keeps the request lossless. Prefer it
@@ -183,9 +184,9 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
     stream = false;
   }
 
-  const reqLogger = await createRequestLogger(sourceFormat, targetFormat, model);
-  if (clientRawRequest) reqLogger.logClientRawRequest(clientRawRequest.endpoint, clientRawRequest.body, clientRawRequest.headers);
-  reqLogger.logRawRequest(body);
+  const reqLogger = healthCheck ? null : await createRequestLogger(sourceFormat, targetFormat, model);
+  if (clientRawRequest) reqLogger?.logClientRawRequest(clientRawRequest.endpoint, clientRawRequest.body, clientRawRequest.headers);
+  reqLogger?.logRawRequest(body);
   log?.debug?.("FORMAT", `${sourceFormat} → ${targetFormat} | stream=${stream}`);
 
   // Native passthrough: CLI tool and provider are the same ecosystem
@@ -245,7 +246,7 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
       throw error;
     }
     if (!translatedBody) {
-      trackPendingRequest(model, provider, connectionId, false, true);
+      if (!healthCheck) trackPendingRequest(model, provider, connectionId, false, true);
       return createErrorResult(HTTP_STATUS.BAD_REQUEST, `Failed to translate request for ${sourceFormat} → ${targetFormat}`);
     }
     toolNameMap = translatedBody._toolNameMap;
@@ -424,18 +425,20 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
   if (targetFormat === FORMATS.CLAUDE) addDefaultThinking(translatedBody, provider, reasoning.policy);
 
   const executor = getExecutor(provider);
-  trackPendingRequest(model, provider, connectionId, true);
-  appendRequestLog({ model, provider, connectionId, status: "PENDING" }).catch(() => { });
+  if (!healthCheck) {
+    trackPendingRequest(model, provider, connectionId, true);
+    appendRequestLog({ model, provider, connectionId, status: "PENDING" }).catch(() => { });
+  }
 
   const msgCount = translatedBody.messages?.length || translatedBody.input?.length || translatedBody.contents?.length || translatedBody.request?.contents?.length || 0;
   log?.debug?.("REQUEST", `${provider.toUpperCase()} | ${model} | ${msgCount} msgs`);
 
   const streamController = createStreamController({
     onDisconnect: (reason) => {
-      trackPendingRequest(model, provider, connectionId, false);
+      if (!healthCheck) trackPendingRequest(model, provider, connectionId, false);
       if (onDisconnect) onDisconnect(reason);
     },
-    onError: () => trackPendingRequest(model, provider, connectionId, false),
+    onError: () => { if (!healthCheck) trackPendingRequest(model, provider, connectionId, false); },
     log, provider, model, reqTag
   });
 
@@ -502,8 +505,9 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
     if (renamedToolNames?.size) {
       toolNameMap = new Map([...(toolNameMap || []), ...renamedToolNames]);
     }
-    reqLogger.logTargetRequest(providerUrl, providerHeaders, finalBody);
+    reqLogger?.logTargetRequest(providerUrl, providerHeaders, finalBody);
   } catch (error) {
+    if (healthCheck) return { success: false };
     trackPendingRequest(model, provider, connectionId, false, true);
     appendRequestLog({ model, provider, connectionId, status: `FAILED ${error.name === "AbortError" ? 499 : HTTP_STATUS.BAD_GATEWAY}` }).catch(() => { });
     saveRequestDetail(buildRequestDetail({
@@ -596,6 +600,8 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
   // record simply has no `proxy` field (unknown, not "direct").
   const proxyInfo = getResponseProxyInfo(providerResponse) || null;
 
+  if (healthCheck) return { success: providerResponse.ok, response: providerResponse };
+
   // Provider returned error
   if (!providerResponse.ok) {
     trackPendingRequest(model, provider, connectionId, false, true);
@@ -625,7 +631,12 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
       log.errorLine(reqTag, "✗", `ERROR ${statusCode} · ${provider}/${model}${reason ? ` · ${reason}` : ""} · ${log.fmtDuration?.(Date.now() - requestStartTime) || ""}${detail ? ` — ${detail}` : ""}`);
     }
     reqLogger.logError(new Error(message), finalBody || translatedBody);
-    return createErrorResult(statusCode, errMsg, resetsAtMs, upstreamResponseHeaders(providerResponse.headers));
+    return {
+      ...createErrorResult(statusCode, errMsg, resetsAtMs, upstreamResponseHeaders(providerResponse.headers)),
+      upstreamStatus: providerResponse.status,
+      upstreamRetryAfter: providerResponse.headers.get("retry-after"),
+      sourceFormat,
+    };
   }
 
   const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, pxpipe: pxpipeSummary, reqTag, log, requestId };

@@ -108,6 +108,10 @@ async function runHeavyStartup() {
 
   configureTunnelMonitoring(settings);
 
+  import("@/shared/services/modelCooldown.js")
+    .then(({ startModelCooldownAutoPing }) => startModelCooldownAutoPing())
+    .catch((e) => console.log("[ModelCooldown] scheduler start failed:", e.message));
+
   if (hasQuotaAutoPingEnabled(settings)) {
     import("@/shared/services/quotaAutoPing")
       .then(({ startQuotaAutoPing }) => startQuotaAutoPing())

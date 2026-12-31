@@ -35,6 +35,9 @@ export async function register() {
     const { startMaintenanceScheduler } = await import("@/lib/db/maintenance.js");
     startMaintenanceScheduler();
 
+    const { startModelCooldownAutoPing } = await import("@/shared/services/modelCooldown.js");
+    startModelCooldownAutoPing().catch((e) => console.log("[ModelCooldown] scheduler start failed:", e.message));
+
     // Loud startup warning when at-rest credential encryption is off:
     // without PRO_CREDENTIAL_KEY, provider credentials are stored in
     // plaintext. Never log the key itself — only whether it is configured.

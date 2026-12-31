@@ -12,7 +12,7 @@ import { getKeyAccessContext, enforceKeyAccess } from "../services/keyAccess.js"
 import { handleSystemoneCore, validateSystemonePayload } from "open-sse/handlers/systemoneCore.js";
 import { handleComboChat } from "open-sse/services/combo.js";
 import REGISTRY from "open-sse/providers/registry/index.js";
-import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
+import { errorResponse } from "open-sse/utils/error.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import * as log from "../utils/logger.js";
 import { withKeyAdmission } from "../services/keyAdmission.js";
@@ -21,6 +21,7 @@ import { clientMetaFromRequest } from "@/lib/spamAbuse.js";
 import { requestIdFromRequest, attachRequestId } from "../utils/requestId.js";
 import { checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { saveRequestUsage } from "@/lib/usageDb.js";
+import { recordModelCooldown, getBlockedModelConnections, isProviderTest, modelCooldownResponse } from "@/shared/services/modelCooldown.js";
 
 /**
  * Handle System One (Jev) decision requests for the Next.js server.
@@ -79,7 +80,7 @@ async function handleSystemoneImpl(request, requestId = null) {
   }
 
   const preferredConnectionId = request.headers.get("x-connection-id") || null;
-  const ctx = { apiKey, settings, preferredConnectionId, endpoint: url.pathname, request, requestId };
+  const ctx = { apiKey, settings, preferredConnectionId, endpoint: url.pathname, request, requestId, providerTest: await isProviderTest(request, apiKey) };
 
   // Per-key access control: requested target, before combo expansion/credential lookup.
   const keyAccessDenied = await enforceKeyAccess(await getKeyAccessContext(request), modelStr);
@@ -110,7 +111,7 @@ async function handleSystemoneImpl(request, requestId = null) {
   return handleSingleSystemone(body, modelStr, ctx);
 }
 
-async function handleSingleSystemone(body, modelStr, { apiKey, settings, preferredConnectionId, endpoint, request, requestId } = {}) {
+async function handleSingleSystemone(body, modelStr, { apiKey, settings, preferredConnectionId, endpoint, request, requestId, providerTest } = {}) {
   const modelInfo = await getModelInfo(modelStr);
   if (!modelInfo.provider) {
     log.warn("SYSTEMONE", "Invalid model format", { model: modelStr });
@@ -149,6 +150,7 @@ async function handleSingleSystemone(body, modelStr, { apiKey, settings, preferr
   const excludeConnectionIds = new Set();
   let lastError = null;
   let lastStatus = null;
+  let lastUpstreamResponse = null;
 
   // Bound the account-retry loop: without a cap, a campaign-wide failure
   // grinds the whole pool (chat has had this cap; the modality handlers
@@ -156,10 +158,22 @@ async function handleSingleSystemone(body, modelStr, { apiKey, settings, preferr
   const attemptLimiter = createAttemptLimiter(resolveComboMemberAttemptCap(settings, provider, model));
 
   while (true) {
-    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { preferredConnectionId });
+    const modelCooldownRows = providerTest ? [] : await getBlockedModelConnections(provider, model).catch(() => []);
+    const modelCooldowns = modelCooldownRows.length ? new Map(modelCooldownRows.map((entry) => [entry.connectionId, entry])) : undefined;
+    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { preferredConnectionId, modelCooldowns });
 
     // All accounts unavailable
-    if (!credentials || credentials.allRateLimited) {
+    if (!credentials || credentials.allRateLimited || credentials.modelCooldowns) {
+      if (credentials?.allRateLimited) {
+        return accountExhaustedResponse({
+          credentials, excludeSize: excludeConnectionIds.size, lastError, lastStatus,
+          scope: `${provider}/${model}`, provider,
+          noCredentialsMessage: `No credentials for provider: ${provider}`,
+          log, label: "SYSTEMONE", logNoCredentials: true,
+        });
+      }
+      if (lastUpstreamResponse) return lastUpstreamResponse;
+      if (credentials?.modelCooldowns && excludeConnectionIds.size === 0) return modelCooldownResponse(provider, model, credentials.modelCooldowns);
       return accountExhaustedResponse({
         credentials, excludeSize: excludeConnectionIds.size, lastError, lastStatus,
         scope: `${provider}/${model}`, provider,
@@ -215,7 +229,24 @@ async function handleSingleSystemone(body, modelStr, { apiKey, settings, preferr
       return result.response;
     }
 
-    const { shouldFallback } = await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model);
+    const recorded = !providerTest && await recordModelCooldown({
+      provider, model, connectionId: credentials.connectionId, kind: "systemone", result,
+      upstreamModelId: customUpstreamModelId, payloadShape: !body.questions && body.fields ? "fields" : "questions",
+    }).catch(() => false);
+    if (!credentials.connectionId) return result.response;
+    if (recorded) {
+      lastUpstreamResponse = result.response;
+      try {
+        await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, null, {
+          skipModelLock: true,
+          skipAutoRecovery: true,
+          forceBookkeeping: true,
+        });
+      } catch (err) {
+        log.warn("AUTH", `cooldown bookkeeping failed for ${credentials.connectionId}: ${err?.message || err}`);
+      }
+    }
+    const shouldFallback = recorded || (await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model)).shouldFallback;
 
     if (shouldFallback) {
       log.warn("AUTH", `Account ${credentials.connectionName} unavailable (${result.status}), trying fallback`);

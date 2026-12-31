@@ -156,6 +156,7 @@ http.createServer = (...args) => {
     if (!isLoopbackProxy || !req.headers["x-9r-cli-token"]) {
       delete req.headers["x-allow-disabled"];
       delete req.headers["x-9r-capability-probe"];
+      delete req.headers["x-9r-provider-test"];
     }
     req.headers["x-9r-real-ip"] = ip;
     req.headers["x-9r-peer-token"] = PEER_TOKEN;

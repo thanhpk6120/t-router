@@ -160,7 +160,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
   const credentials = await selectProviderCredentials(provider, excludeConnectionIds, model, options);
   const providerId = resolveProviderId(provider);
   const recoverRateLimitLocks = RATE_LIMIT_RECOVERY[providerId];
-  if (!recoverRateLimitLocks) return credentials;
+  if (!recoverRateLimitLocks || options.healthCheck || credentials?.modelCooldowns) return credentials;
 
   // A Codex or Claude usage limit can be reset outside 9router (for example a
   // reset credit/grant consumed in the vendor app). The model lock only stores
@@ -215,6 +215,9 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
         log.warn("AUTH", `${provider} disabled in settings — no credentials`);
         return null;
       }
+      const cooldown = options.modelCooldowns?.get(`public:${providerId}`);
+      if (cooldown) return { modelCooldowns: [cooldown] };
+      if (excludeSet.has(`public:${providerId}`) || excludeSet.has("noauth")) return null;
       const strategy = override.rotateStrategy || "none";
       const pickedId = await resolveProviderLevelProxyPoolId(override, providerId);
       const proxyConfigured = (strategy !== "none" && strategy !== "fill-first") || Boolean(pickedId && pickedId !== "__none__");
@@ -367,7 +370,11 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       }
       return true;
     };
-    let availableConnections = connections.filter(isAvailable);
+    const cooled = options.modelCooldowns;
+    const isRoutable = (c) => !cooled?.has(c.id) && isAvailable(c);
+    let availableConnections = connections.filter(isRoutable);
+    const blockedByCooldown = () => connections.filter(c => cooled?.has(c.id) && isAvailable(c))
+      .map(c => cooled.get(c.id)).sort((a, b) => a.nextProbeAt - b.nextProbeAt);
 
     log.debug("AUTH", `${provider} | available: ${availableConnections.length}/${connections.length}`);
     connections.forEach(c => {
@@ -380,6 +387,9 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
     });
 
     if (availableConnections.length === 0) {
+      const blocked = blockedByCooldown();
+      if (blocked.length > 0) return { modelCooldowns: blocked };
+      if (options.healthCheck) return null;
       // Find earliest persistent lock or lazy Antigravity quota-cache reset for retry timing.
       const lockedConns = connections.filter(c => isModelLockActive(c, model) && !excludeSet.has(c.id));
       // C-6: only locks this request can still use count toward rescue
@@ -425,7 +435,9 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
             resolveStickyMutex = null;
           }
           if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
-          availableConnections = connections.filter(isAvailable);
+          availableConnections = connections.filter(isRoutable);
+          const blocked = blockedByCooldown();
+          if (!availableConnections.length && blocked.length) return { modelCooldowns: blocked };
           if (availableConnections.length > 0) {
             log.warn("AUTH", `${provider} | small-fleet rescue: waited ${Math.max(0, waitMs)}ms for lock, ${availableConnections.length} account(s) free`);
           } else {
@@ -457,6 +469,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
     // above and are reused here (no second settings read).
 
     let connection;
+    const stateful = options.healthCheck !== true;
     // Pin to preferred connection if specified and available
     if (preferredConnectionId) {
       connection = availableConnections.find((c) => c.id === preferredConnectionId);
@@ -484,7 +497,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
         // Stay with current account
         connection = current;
         // Update lastUsedAt and increment count (await to ensure persistence)
-        await updateProviderConnection(connection.id, {
+        if (stateful) await updateProviderConnection(connection.id, {
           lastUsedAt: new Date().toISOString(),
           consecutiveUseCount: (connection.consecutiveUseCount || 0) + 1
         });
@@ -500,7 +513,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
         connection = sortedByOldest[0];
 
         // Update lastUsedAt and reset count to 1 (await to ensure persistence)
-        await updateProviderConnection(connection.id, {
+        if (stateful) await updateProviderConnection(connection.id, {
           lastUsedAt: new Date().toISOString(),
           consecutiveUseCount: 1
         });
@@ -516,7 +529,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       if (!connection) {
         connection = availableConnections[Math.floor(Math.random() * availableConnections.length)];
       }
-      if (connection) {
+      if (connection && stateful) {
         const isFreshPick = connection.id !== stickyId;
         stickyCurrentByRoute.set(routeKey, connection.id);
         await updateProviderConnection(connection.id, {
@@ -539,7 +552,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       const clean = availableConnections.filter(c => connectionHealthTier(c, now, SUSPECT_PROBATION_MS) === 0);
       const tier = clean.length > 0 ? clean : availableConnections;
       connection = pickLeastBusy(tier, now, Math.random, leastBusyLoad, lastUsedOverlay);
-      if (connection) {
+      if (connection && stateful) {
         stampLastUsedOverlay(connection.id, now);
         scheduleLastUsedFlush(connection.id, new Date(now).toISOString(), 1);
       }
@@ -560,7 +573,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       const clean = availableConnections.filter(c => connectionHealthTier(c, now, SUSPECT_PROBATION_MS) === 0);
       const tier = clean.length > 0 ? clean : availableConnections;
       connection = pickWindowedLru(tier, BALANCED_WINDOW_SIZE, Math.random, lastUsedOverlay);
-      if (connection) {
+      if (connection && stateful) {
         stampLastUsedOverlay(connection.id, now);
         scheduleLastUsedFlush(connection.id, new Date(now).toISOString(), 1);
       }
@@ -575,7 +588,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       connection = availableConnections[0];
     }
 
-    if (connection) noteLeastBusyPick(connection.id);
+    if (connection && !options.healthCheck) noteLeastBusyPick(connection.id);
 
     let proxyPayload = connection.providerSpecificData || {};
     const connPoolId = proxyPayload.proxyPoolId;
@@ -672,9 +685,9 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
  * @param {string|null} model - The specific model that triggered the error
  * @returns {{ shouldFallback: boolean, cooldownMs: number }}
  */
-export async function markAccountUnavailable(connectionId, status, errorText, provider = null, model = null, resetsAtMs = null) {
+export async function markAccountUnavailable(connectionId, status, errorText, provider = null, model = null, resetsAtMs = null, options = {}) {
   const sNum = Number(status);
-  if (sNum === 502 || sNum === 503) registerFailure(connectionId, model);
+  if (!options.skipAutoRecovery && (sNum === 502 || sNum === 503)) registerFailure(connectionId, model);
   if (!connectionId || connectionId === "noauth") {
     if (connectionId === "noauth" && (status === 429 || status === 403) && provider) {
       try {
@@ -730,7 +743,7 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
   } else {
     ({ shouldFallback, cooldownMs, newBackoffLevel } = checkFallbackError(status, errorText, backoffLevel, resolveProviderId(provider)));
   }
-  if (!shouldFallback) return { shouldFallback: false, cooldownMs: 0 };
+  if (!shouldFallback && options.forceBookkeeping !== true) return { shouldFallback: false, cooldownMs: 0 };
 
   // C-4: Sticky-random: a locked key stops being current for its route, so
   // the next pick re-rolls instead of re-sticking to it. Only the entry
@@ -764,7 +777,9 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
   // that model); the same account may still serve other models. Only GitHub's
   // monthly-exhaustion text (githubResetAtMs) locks the whole account.
   const isAccountWideBilling = status === 402 && resolveProviderId(provider) !== "github";
-  const lockUpdate = buildModelLockUpdate(githubResetAtMs || isAccountWideBilling ? null : model, cooldownMs);
+  const lockUpdate = options.skipModelLock === true
+    ? {}
+    : buildModelLockUpdate(githubResetAtMs || isAccountWideBilling ? null : model, cooldownMs);
 
   const update = {
     ...lockUpdate,

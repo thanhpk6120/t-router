@@ -40,7 +40,7 @@ function createSilentWavFile() {
   return new Blob([buffer], { type: "audio/wav" });
 }
 
-export async function getInternalHeaders() {
+export async function getInternalHeaders(options = {}) {
   // Router keys are hashed at rest, so a stored user key is no longer a
   // usable plaintext credential. Use the server-side internal service
   // token (accepted by validateApiKey, never exposed via API).
@@ -52,6 +52,7 @@ export async function getInternalHeaders() {
   const headers = { "Content-Type": "application/json" };
   if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
   headers["x-9r-cli-token"] = await getConsistentMachineId(CLI_TOKEN_SALT);
+  if (options.providerTest === true) headers["x-9r-provider-test"] = "1";
   // Tells the router this call measures ONE model: skip the capacity-adapter
   // fallback (it would answer with a pool model) and skip the modality strip
   // (it would remove the image and report the capability table instead of the
@@ -187,8 +188,8 @@ async function runThinkingProbeStream({ baseUrl, headers, model, budgetMs }) {
   return { ok: false, status: res.status, error: noThinking };
 }
 
-export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:${process.env.PORT || UPDATER_CONFIG.appPort}`, probe = "text") {
-  const headers = await getInternalHeaders();
+export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:${process.env.PORT || UPDATER_CONFIG.appPort}`, probe = "text", options = {}) {
+  const headers = await getInternalHeaders(options);
   const start = Date.now();
 
   if (kind === "embedding") {

@@ -1158,13 +1158,20 @@ export async function handleFusionChat({ body, models, handleSingleModel, log, c
 
   // 2. Collect successful answers.
   const answers = [];
+  const cooldownResponses = [];
   for (let i = 0; i < settled.length; i++) {
     const res = settled[i];
     const model = panel[i];
     if (!res) { log.warn("FUSION", `Panel ${model} dropped (straggler/timeout)`); continue; }
     if (res.__timeout) { log.warn("FUSION", `Panel ${model} timed out`); continue; }
     if (res.__error) { log.warn("FUSION", `Panel ${model} threw`, { error: res.__error?.message || String(res.__error) }); continue; }
-    if (!res.ok) { log.warn("FUSION", `Panel ${model} failed`, { status: res.status }); continue; }
+    if (!res.ok) {
+      log.warn("FUSION", `Panel ${model} failed`, { status: res.status });
+      if (res.status === 429) {
+        cooldownResponses.push({ res, text: await res.clone().text().catch(() => "") });
+      }
+      continue;
+    }
     try {
       const json = await res.clone().json();
       const text = extractPanelText(json);
@@ -1181,6 +1188,28 @@ export async function handleFusionChat({ body, models, handleSingleModel, log, c
 
   // 3. Degrade gracefully when the panel is too thin to fuse.
   if (answers.length === 0) {
+    if (cooldownResponses.length === panel.length) {
+      const first = cooldownResponses[0];
+      let message = "All fusion panel models are temporarily skipped";
+      try {
+        const parsed = JSON.parse(first.text);
+        message = parsed?.error?.message || parsed?.message || message;
+      } catch { /* keep default */ }
+      const retryAfter = cooldownResponses
+        .map(({ res }) => res.headers.get("retry-after"))
+        .find(Boolean);
+      log.warn("FUSION", "All panel models are in model cooldown");
+      return new Response(
+        JSON.stringify({ error: { message, code: "model_cooldown", type: "rate_limit_error" } }),
+        {
+          status: 429,
+          headers: {
+            "Content-Type": "application/json",
+            ...(retryAfter ? { "Retry-After": retryAfter } : {}),
+          },
+        }
+      );
+    }
     log.warn("FUSION", "All panel models failed");
     return new Response(
       JSON.stringify({ error: { message: "All fusion panel models failed" } }),

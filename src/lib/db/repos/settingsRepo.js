@@ -1,5 +1,6 @@
 import { getAdapter } from "../driver.js";
 import { isPlainObject, parseJsonObject, stringifyJson } from "../helpers/jsonCol.js";
+import { DEFAULT_MODEL_COOLDOWN_STATUSES, validModelCooldownStatuses } from "../../../shared/constants/modelCooldown.js";
 
 const DEFAULT_MITM_ROUTER_BASE = "http://localhost:20126";
 const DEFAULT_HEADROOM_URL = process.env.HEADROOM_URL || "http://localhost:8787";
@@ -33,6 +34,7 @@ const DEFAULT_SETTINGS = {
   comboOrder: [],
   // Per-combo member pins (P3-28): { [comboName]: { [member]: { id, label } | id } }
   comboMemberPins: {},
+  modelCooldownStatuses: DEFAULT_MODEL_COOLDOWN_STATUSES,
   comboMemberAttemptCap: 10,
   // Per-provider/per-model member attempt cap override (P3-30):
   // { [providerId]: cap, ["provider/model"]: cap }. Resolution is
@@ -141,6 +143,9 @@ export function mergeWithDefaults(raw) {
       }
     }
   }
+  if (!validModelCooldownStatuses(merged.modelCooldownStatuses)) {
+    merged.modelCooldownStatuses = [...DEFAULT_MODEL_COOLDOWN_STATUSES];
+  }
   if (merged.capacityAdapter && typeof merged.capacityAdapter === "object") {
     for (const capKey of Object.keys(merged.capacityAdapter)) {
       const entry = merged.capacityAdapter[capKey];
@@ -206,7 +211,6 @@ export async function getSettings() {
   }
 }
 
-// Atomic read-merge-write inside transaction (prevents losing concurrent updates)
 export async function updateSettings(updates) {
   const db = await getAdapter();
   let next;
@@ -246,6 +250,14 @@ export async function updateSettings(updates) {
       }
     }
     if (Array.isArray(next.customPromptConfig?.presets)) delete next.customPrompt;
+    if (Object.prototype.hasOwnProperty.call(updates, "modelCooldownStatuses")) {
+      next.modelCooldownStatuses = validModelCooldownStatuses(updates.modelCooldownStatuses)
+        ? [...new Set(updates.modelCooldownStatuses)]
+        : [...DEFAULT_MODEL_COOLDOWN_STATUSES];
+      const statuses = next.modelCooldownStatuses;
+      if (statuses.length === 0) db.run("DELETE FROM modelCooldowns");
+      else db.run(`DELETE FROM modelCooldowns WHERE status NOT IN (${statuses.map(() => "?").join(",")})`, statuses);
+    }
     db.run(
       `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
       [stringifyJson(next)],

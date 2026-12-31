@@ -1,8 +1,10 @@
-import { getComboByName } from "@/lib/localDb";
+import { getComboByName, getCustomModels } from "@/lib/localDb";
 import { getModelInfo } from "../services/model.js";
-import { getProviderCredentials } from "../services/auth.js";
+import { getProviderCredentials, markAccountUnavailable } from "../services/auth.js";
+import REGISTRY from "open-sse/providers/registry/index.js";
 import { checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { handleSystemoneCore } from "open-sse/handlers/systemoneCore.js";
+import { recordModelCooldown, getBlockedModelConnections } from "@/shared/services/modelCooldown.js";
 import {
   DEFAULT_SYSTEMONE_ROUTER_MODEL,
   DEFAULT_SYSTEMONE_TIMEOUT_MS,
@@ -75,6 +77,17 @@ async function resolveRouterCandidates(targetModel) {
   return [targetModel];
 }
 
+async function resolveCustomSystemoneModel(provider, model) {
+  try {
+    const entry = REGISTRY.find((r) => r.id === provider || r.alias === provider);
+    const acceptedAliases = new Set([provider, entry?.id, entry?.alias, entry?.uiAlias, ...(entry?.aliases || [])].filter(Boolean));
+    const customModels = await getCustomModels();
+    return customModels.find((c) => c && c.type === "systemone" && acceptedAliases.has(c.providerAlias) && c.id === model) || null;
+  } catch {
+    return null;
+  }
+}
+
 async function evaluateRouterCandidate(candidate, { state, criteria, log, timeoutMs }) {
   try {
     const modelInfo = await getModelInfo(candidate);
@@ -84,8 +97,15 @@ async function evaluateRouterCandidate(candidate, { state, criteria, log, timeou
     }
 
     const { provider, model } = modelInfo;
-    const credentials = await getProviderCredentials(provider, new Set(), model);
-    if (!credentials || credentials.allRateLimited) {
+    const customModel = await resolveCustomSystemoneModel(provider, model);
+    const customUpstreamModelId = typeof customModel?.upstreamModelId === "string" && customModel.upstreamModelId.trim()
+      ? customModel.upstreamModelId.trim()
+      : null;
+    const customPayloadShape = customModel?.payloadShape || null;
+    const modelCooldownRows = await getBlockedModelConnections(provider, model).catch(() => []);
+    const modelCooldowns = modelCooldownRows.length ? new Map(modelCooldownRows.map((entry) => [entry.connectionId, entry])) : undefined;
+    const credentials = await getProviderCredentials(provider, null, model, { modelCooldowns });
+    if (!credentials || credentials.allRateLimited || credentials.modelCooldowns) {
       log?.warn?.("COMBO", `smart-router: no credentials available for router provider "${provider}"`);
       return null;
     }
@@ -117,7 +137,12 @@ async function evaluateRouterCandidate(candidate, { state, criteria, log, timeou
 
     const corePromise = handleSystemoneCore({
       body: systemoneBody,
-      modelInfo: { provider, model },
+      modelInfo: {
+        provider,
+        model,
+        ...(customUpstreamModelId ? { upstreamModelId: customUpstreamModelId } : {}),
+        ...(customPayloadShape ? { payloadShape: customPayloadShape } : {}),
+      },
       credentials: refreshedCredentials,
       log,
       onRequestSuccess: () => {},
@@ -136,6 +161,27 @@ async function evaluateRouterCandidate(candidate, { state, criteria, log, timeou
     }
 
     if (!result?.success || !result.response) {
+      const recorded = await recordModelCooldown({
+        provider,
+        model,
+        connectionId: credentials.connectionId,
+        kind: "systemone",
+        result,
+        upstreamModelId: customUpstreamModelId,
+        payloadShape: customPayloadShape,
+      }).catch(() => false);
+      if (recorded && credentials.connectionId) {
+        try {
+          await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, result.resetsAtMs, {
+            skipModelLock: true,
+            skipAutoRecovery: true,
+            forceBookkeeping: true,
+          });
+        } catch (bookkeepingError) {
+          log?.warn?.("COMBO", `smart-router cooldown bookkeeping failed: ${bookkeepingError?.message || bookkeepingError}`);
+        }
+      }
+      await result?.response?.body?.cancel?.().catch(() => {});
       log?.warn?.("COMBO", `smart-router: evaluation failed for "${candidate}" (${result?.status || "error"})`);
       return null;
     }

@@ -43,6 +43,7 @@ import { EMPTY_PEEK_DEADLINE_MS } from "open-sse/config/runtimeConfig.js";
 import { detectFormat } from "open-sse/services/provider.js";
 import { requestIdFromRequest, attachRequestId } from "../utils/requestId.js";
 import { getPreferredConnectionId, recordAffinity } from "@/lib/conversationAffinity.js";
+import { recordModelCooldown, getBlockedModelConnections, isProviderTest, modelCooldownResponse } from "@/shared/services/modelCooldown.js";
 
 async function loadInjectVariants() {
   try {
@@ -597,6 +598,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   let lastError = null;
   let lastStatus = null;
   let lastHeaders = null;
+  let lastUpstreamResponse = null;
+  const providerTest = await isProviderTest(request, apiKey);
   // Anti-Flaky Guard (9Router Pro): retries spent on 200-but-garbage
   // responses, plus the last such response as a rescue if the pool runs
   // out before a clean answer shows up.
@@ -633,10 +636,12 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     // stays warm. Falls back to pinnedConnectionId, then to normal
     // selection — a locked/excluded preferred account is simply not in
     // the available pool, so selection proceeds exactly as before.
-    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { requestedModel: requestedModel || model, preferredConnectionId: (getPreferredConnectionId({ rawKey: apiKey, model, body }) ?? pinnedConnectionId) || undefined, connections: memberConnections || undefined });
+    const modelCooldownRows = providerTest ? [] : await getBlockedModelConnections(provider, model).catch(() => []);
+    const modelCooldowns = modelCooldownRows.length ? new Map(modelCooldownRows.map((entry) => [entry.connectionId, entry])) : undefined;
+    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { requestedModel: requestedModel || model, preferredConnectionId: (getPreferredConnectionId({ rawKey: apiKey, model, body }) ?? pinnedConnectionId) || undefined, connections: memberConnections || undefined, modelCooldowns });
 
     // All accounts unavailable
-    if (!credentials || credentials.allRateLimited) {
+    if (!credentials || credentials.allRateLimited || credentials.modelCooldowns) {
       // Anti-Flaky rescue: a flaky 200 we already hold beats an error.
       if (lastFlakyResult) return withFlakyRetriesHeader(lastFlakyResult.response, flakyAttempts);
       if (credentials?.allRateLimited) {
@@ -645,6 +650,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         log.warn("CHAT", `[${provider}/${model}] ${errorMsg} (${credentials.retryAfterHuman})`);
         return unavailableResponse(status, `[${provider}/${model}] ${errorMsg}`, credentials.retryAfter, credentials.retryAfterHuman, lastHeaders);
       }
+      if (lastUpstreamResponse) return lastUpstreamResponse;
+      if (credentials?.modelCooldowns && excludeConnectionIds.size === 0) return modelCooldownResponse(provider, model, credentials.modelCooldowns);
       if (excludeConnectionIds.size === 0) {
         log.warn("AUTH", `No active credentials for provider: ${provider}`);
         return errorResponse(HTTP_STATUS.NOT_FOUND, `No active credentials for provider: ${provider}`);
@@ -855,8 +862,6 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const claudeError = provider === "claude"
       ? classifyClaudeError(result.status, result.error, result.response?.headers)
       : null;
-    if (claudeError?.requestScoped) return result.response;
-
     // Antigravity 409/429: refresh live quota to get exact resetAt before locking
     let quotaResetMs = null;
     let resetsAtMs = result.resetsAtMs || claudeError?.resetsAtMs;
@@ -868,10 +873,27 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       if (quotaResetMs) resetsAtMs = quotaResetMs;
     }
 
+    const recorded = !providerTest && !claudeError?.requestScoped && await recordModelCooldown({
+      provider, model, connectionId: credentials.connectionId, kind: "chat", result: { ...result, resetsAtMs },
+    }).catch(() => false);
+    if (claudeError?.requestScoped || !credentials.connectionId) return result.response;
+
     // Exhausted Antigravity model is blocked only in RAM cache until upstream resetAt.
     // Do not persist a modelLock_* for this path.
     let shouldFallback;
-    if (provider === "antigravity" && quotaResetMs) {
+    if (recorded || (provider === "antigravity" && quotaResetMs)) {
+      if (recorded) {
+        lastUpstreamResponse = result.response;
+        try {
+          await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, resetsAtMs, {
+            skipModelLock: true,
+            skipAutoRecovery: true,
+            forceBookkeeping: true,
+          });
+        } catch (err) {
+          log.warn("FALLBACK", `cooldown bookkeeping failed for ${credentials.connectionId}: ${err?.message || err}`);
+        }
+      }
       shouldFallback = true;
     } else {
       try {

@@ -14,7 +14,7 @@ export async function POST(request) {
   try {
     const { model, kind, probe } = await request.json();
     if (!model) return NextResponse.json({ error: "Model required" }, { status: 400 });
-    const result = await pingModelByKind(model, kind || "llm", undefined, probe || "text");
+    const result = await pingModelByKind(model, kind || "llm", undefined, probe || "text", { providerTest: true });
     return NextResponse.json(result);
   } catch (err) {
     return NextResponse.json({ ok: false, error: err.message }, { status: 500 });

@@ -80,6 +80,7 @@ export async function handleSystemoneCore({
   // cancelled the work). Combined with the existing connect timeout so
   // neither deadline is lost.
   signal = null,
+  healthCheck = false,
 }) {
   const { provider, model, upstreamModelId: customUpstreamModelId, payloadShape: customPayloadShape } = modelInfo;
   const cfg = PROVIDER_MEDIA[provider]?.systemoneConfig;
@@ -150,16 +151,24 @@ export async function handleSystemoneCore({
       ...(fetchSignal ? { signal: fetchSignal } : {}),
     }, proxyOptions);
   } catch (error) {
+    if (healthCheck) return { success: false };
     const errMsg = formatProviderError(error, provider, model, HTTP_STATUS.BAD_GATEWAY);
     log?.debug?.("SYSTEMONE", `Fetch error: ${errMsg}`);
     return createErrorResult(HTTP_STATUS.BAD_GATEWAY, errMsg);
   }
 
+  if (healthCheck) return { success: providerResponse.ok, response: providerResponse };
+
   if (!providerResponse.ok) {
     const { statusCode, message } = await parseUpstreamError(providerResponse);
     const errMsg = formatProviderError(new Error(message), provider, model, statusCode);
     log?.debug?.("SYSTEMONE", `Provider error: ${errMsg}`);
-    return createErrorResult(statusCode, errMsg);
+    const retryAfter = providerResponse.headers.get("retry-after");
+    return {
+      ...createErrorResult(statusCode, errMsg, undefined, retryAfter ? { "retry-after": retryAfter } : null),
+      upstreamStatus: providerResponse.status,
+      upstreamRetryAfter: retryAfter,
+    };
   }
 
   let responseBody;
