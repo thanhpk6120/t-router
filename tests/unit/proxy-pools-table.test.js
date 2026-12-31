@@ -42,7 +42,7 @@ function seed(db, rows) {
         row.isActive === false ? 0 : 1,
         row.testStatus || "active",
         JSON.stringify({ name: row.name || row.id, proxyUrl: row.proxyUrl || `http://127.0.0.1:${8000 + i}`, ...row.extra }),
-        now,
+        row.createdAt || now,
         row.updatedAt || now,
       ]
     );
@@ -50,6 +50,24 @@ function seed(db, rows) {
 }
 
 describe("listProxyPoolsPage", () => {
+  it("defaults to createdAt DESC (newest first) in both listProxyPoolsPage and getProxyPools", async () => {
+    const { db, listProxyPoolsPage, getProxyPools } = await boot();
+    seed(db, [
+      { id: "old", name: "Old", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-12-31T00:00:00.000Z", extra: { lastLatencyMs: 500 } },
+      { id: "mid", name: "Mid", createdAt: "2026-06-01T00:00:00.000Z", updatedAt: "2026-06-01T00:00:00.000Z", extra: { lastLatencyMs: 120 } },
+      { id: "new", name: "New", createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z", extra: { lastLatencyMs: 300 } },
+      { id: "none", name: "None", createdAt: "2026-03-01T00:00:00.000Z", updatedAt: "2026-03-01T00:00:00.000Z" },
+    ]);
+
+    const paged = await listProxyPoolsPage({ page: 1, pageSize: 10 });
+    expect(paged.proxyPools.map((p) => p.id)).toEqual(["direct", "new", "mid", "none", "old"]);
+
+    const all = await getProxyPools();
+    expect(all.map((p) => p.id)).toEqual(["new", "mid", "none", "old", "direct"]);
+
+    const byLatency = await listProxyPoolsPage({ page: 1, pageSize: 10, sort: "lastLatencyMs", dir: "asc" });
+    expect(byLatency.proxyPools.filter((p) => p.id !== "direct").map((p) => p.id)).toEqual(["mid", "new", "old", "none"]);
+  });
   it("paginates in SQL with global counts, search, status filter and sort", async () => {
     const { db, listProxyPoolsPage } = await boot();
     seed(db, [

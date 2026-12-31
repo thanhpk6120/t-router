@@ -75,6 +75,65 @@ export function normalizeProxyPoolInput(body = {}) {
   }
   return { name, proxyUrl, noProxy, rotateLink, isActive, strictProxy, type, autoRotate, minIntervalSeconds, maxIntervalSeconds, failedIpCacheSize };
 }
+function mergeLiveLatency(pool) {
+  const store = globalThis.__trouterProxyLatency;
+  if (!(store instanceof Map)) return pool;
+  const live = store.get(pool.id);
+  if (!live || !Number.isFinite(live.ms)) return pool;
+  const dbAt = pool.lastLatencyAt ? new Date(pool.lastLatencyAt).getTime() : 0;
+  const liveAt = live.at ? new Date(live.at).getTime() : 0;
+  if (liveAt >= dbAt) {
+    return {
+      ...pool,
+      lastLatencyMs: live.ms,
+      lastLatencyAt: live.at,
+      lastLatencySource: live.source || "live",
+    };
+  }
+  return pool;
+}
+
+function comparePools(a, b, sort = "createdAt", dir = "desc") {
+  if (a.id === "direct") return -1;
+  if (b.id === "direct") return 1;
+  const mult = String(dir).toLowerCase() === "asc" ? 1 : -1;
+  const tie = () => String(a.id || "").localeCompare(String(b.id || ""));
+  if (sort === "name") {
+    const av = String(a.name || "").toLowerCase();
+    const bv = String(b.name || "").toLowerCase();
+    return av === bv ? tie() : (av < bv ? -1 : 1) * mult;
+  }
+  if (sort === "testStatus") {
+    const av = a.testStatus ?? null;
+    const bv = b.testStatus ?? null;
+    if (av === null && bv === null) return tie();
+    if (av === null) return 1;
+    if (bv === null) return -1;
+    return av === bv ? tie() : (String(av) < String(bv) ? -1 : 1) * mult;
+  }
+  if (sort === "lastLatencyMs") {
+    const av = Number.isFinite(Number(a.lastLatencyMs)) ? Number(a.lastLatencyMs) : null;
+    const bv = Number.isFinite(Number(b.lastLatencyMs)) ? Number(b.lastLatencyMs) : null;
+    if (av === null && bv === null) return tie();
+    if (av === null) return 1;
+    if (bv === null) return -1;
+    return av === bv ? tie() : (av - bv) * mult;
+  }
+  if (sort === "lastTestedAt" || sort === "updatedAt" || sort === "createdAt") {
+    const av = a[sort] ? new Date(a[sort]).getTime() : null;
+    const bv = b[sort] ? new Date(b[sort]).getTime() : null;
+    const aValid = av !== null && Number.isFinite(av);
+    const bValid = bv !== null && Number.isFinite(bv);
+    if (!aValid && !bValid) return tie();
+    if (!aValid) return 1;
+    if (!bValid) return -1;
+    return av === bv ? tie() : (av - bv) * mult;
+  }
+  const av = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+  const bv = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+  return av === bv ? tie() : (bv - av);
+}
+
 function buildUsageMap(connections = []) {
   const usageMap = new Map();
 
@@ -109,7 +168,7 @@ export async function GET(request) {
     const STATUS_ALIASES = { enabled: "active", disabled: "inactive" };
     const statusInput = STATUS_ALIASES[statusRaw] || statusRaw;
     const status = ["active", "inactive", "failed"].includes(statusInput) ? statusInput : null;
-    const sort = searchParams.get("sort") || "updatedAt";
+    const sort = searchParams.get("sort") || "createdAt";
     const dir = searchParams.get("dir") || "desc";
     const hasPage = searchParams.has("page") || searchParams.has("pageSize");
     const page = Math.max(1, Number.parseInt(searchParams.get("page") || "1", 10) || 1);
@@ -122,9 +181,9 @@ export async function GET(request) {
     }
 
     // Paged branch: SQL WHERE/ORDER/LIMIT/OFFSET, decrypts only the page.
-    // Falls back to the legacy in-JS path when the helper is absent (older
-    // callers/tests that only mock getProxyPools) or isActive narrows.
-    if (hasPage && !idsOnly && isActive === undefined) {
+    // When sorting by lastLatencyMs, use the JS path so in-memory live latency
+    // is merged BEFORE sorting and slicing pages.
+    if (hasPage && !idsOnly && isActive === undefined && sort !== "lastLatencyMs") {
       let paged = null;
       try {
         const models = await import("@/models");
@@ -135,7 +194,7 @@ export async function GET(request) {
         // Legacy mocks without the paged helper keep working through the JS path.
       }
       if (paged) {
-        let pagePools = paged.proxyPools;
+        let pagePools = paged.proxyPools.map(mergeLiveLatency);
         if (includeUsage) {
           const connections = await getProviderConnections();
           const usageMap = buildUsageMap(connections);
@@ -158,11 +217,8 @@ export async function GET(request) {
     let proxyPools = await getProxyPools(filter);
     const activeCount = proxyPools.filter((pool) => pool.isActive === true).length;
     const failedCount = proxyPools.filter((pool) => pool.testStatus === "error" || pool.healthStatus === "failed").length;
-    proxyPools.sort((a, b) => {
-      if (a.id === "direct") return -1;
-      if (b.id === "direct") return 1;
-      return new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0);
-    });
+    proxyPools = proxyPools.map(mergeLiveLatency);
+    proxyPools.sort((a, b) => comparePools(a, b, sort, dir));
     if (search) {
       proxyPools = proxyPools.filter((pool) => String(pool.name ?? "").toLowerCase().includes(search));
     }

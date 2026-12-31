@@ -62,7 +62,10 @@ export default function ProviderProxyCard({ providerId, variant = "provider", is
       fetch("/api/settings", { cache: "no-store" }).then((r) => r.ok ? r.json() : {}),
     ]).then(([poolData, settingsData]) => {
       if (cancelled) return;
-      setProxyPools(poolData.proxyPools || []);
+      const sortedPools = [...(poolData.proxyPools || [])].sort(
+        (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0) || String(a.id || "").localeCompare(String(b.id || ""))
+      );
+      setProxyPools(sortedPools);
       const override = (settingsData.providerStrategies || {})[providerId] || {};
       setProxyPoolId(override.proxyPoolId || NONE_PROXY_POOL_VALUE);
       setRotateStrategy(override.rotateStrategy || "none");

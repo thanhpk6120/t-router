@@ -29,6 +29,9 @@ export async function POST(request, { params }) {
       else exitIpError = probe.error || "Exit-IP check failed";
     }
 
+    const latencyFields = Number.isFinite(Number(result.elapsedMs)) && Number(result.elapsedMs) >= 0
+      ? { lastLatencyMs: Math.round(Number(result.elapsedMs)), lastLatencyAt: now, lastLatencySource: "check" }
+      : {};
     // opt46 (M2-proxy): a health test only records testStatus/lastTestedAt/
     // lastError — it must never flip the operator's manual isActive toggle.
     await updateProxyPool(id, {
@@ -36,6 +39,7 @@ export async function POST(request, { params }) {
       ...(result.ok ? { firstTokenTimeout: false, healthStatus: "healthy" } : {}),
       lastTestedAt: now,
       lastError: result.ok ? null : (result.error || `Proxy test failed with status ${result.status}`),
+      ...latencyFields,
       ...(exitIp ? { lastExitIp: exitIp, lastExitIpAt: now } : {}),
     });
 

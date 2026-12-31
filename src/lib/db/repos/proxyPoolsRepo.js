@@ -174,7 +174,7 @@ export async function getProxyPools(filter = {}) {
   if (filter.testStatus) { where.push("testStatus = ?"); params.push(filter.testStatus); }
   const sql = `SELECT * FROM proxyPools${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`;
   const list = db.all(sql, params).map(rowToPool);
-  list.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+  list.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0) || String(a.id || "").localeCompare(String(b.id || "")));
   return list;
 }
 
@@ -182,10 +182,12 @@ export async function getProxyPools(filter = {}) {
 // json_extract (guarded by json_valid so a corrupt legacy row cannot throw);
 // rows outside the requested page are never decrypted.
 const POOL_SORT_COLUMNS = {
+  createdAt: "createdAt",
   updatedAt: "updatedAt",
   name: "LOWER(CASE WHEN json_valid(data) THEN json_extract(data, '$.name') END)",
   testStatus: "testStatus",
   lastTestedAt: "CASE WHEN json_valid(data) THEN json_extract(data, '$.lastTestedAt') END",
+  lastLatencyMs: "CASE WHEN json_valid(data) THEN CAST(json_extract(data, '$.lastLatencyMs') AS REAL) END",
 };
 
 function escapeLike(value) {
@@ -197,7 +199,7 @@ export async function listProxyPoolsPage({
   pageSize = 50,
   search = "",
   status = "",
-  sort = "updatedAt",
+  sort = "createdAt",
   dir = "desc",
 } = {}) {
   const db = await getAdapter();
@@ -237,11 +239,11 @@ export async function listProxyPoolsPage({
     `SELECT COUNT(*) AS n FROM proxyPools WHERE testStatus = 'error' OR (CASE WHEN json_valid(data) THEN json_extract(data, '$.healthStatus') END) = 'failed'`
   )?.n ?? 0;
 
-  const sortCol = POOL_SORT_COLUMNS[sort] || POOL_SORT_COLUMNS.updatedAt;
+  const sortCol = POOL_SORT_COLUMNS[sort] || POOL_SORT_COLUMNS.createdAt;
   const direction = String(dir).toLowerCase() === "asc" ? "ASC" : "DESC";
   const offset = (safePage - 1) * safeSize;
   const rows = db.all(
-    `SELECT * FROM proxyPools${whereSql} ORDER BY (id = 'direct') DESC, ${sortCol} ${direction}, id ASC LIMIT ? OFFSET ?`,
+    `SELECT * FROM proxyPools${whereSql} ORDER BY (id = 'direct') DESC, (${sortCol} IS NULL) ASC, ${sortCol} ${direction}, id ASC LIMIT ? OFFSET ?`,
     [...params, safeSize, offset]
   );
 

@@ -115,7 +115,7 @@ export async function testProxyUrl({ proxyUrl, testUrl, timeoutMs } = {}) {
         err?.name === "AbortError"
           ? "Proxy test timed out"
           : getErrorMessage(err);
-      return { ok: false, status: 500, error: message };
+      return { ok: false, status: 500, error: message, elapsedMs: Date.now() - startedAt };
     } finally {
       clearTimeout(timer);
     }
@@ -221,6 +221,7 @@ export async function testRelayUrl(relayUrl, timeoutMs = 10000) {
       ok: false,
       status: 500,
       error: err?.name === "AbortError" ? "Relay test timed out" : (err?.message || String(err)),
+      elapsedMs: Date.now() - startedAt,
     };
   } finally {
     clearTimeout(timer);

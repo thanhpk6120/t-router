@@ -42,12 +42,17 @@ export async function startProxyHealthJob(ids) {  if (job.running) return { ...j
       const result = RELAY_TYPES.includes(pool.type)
         ? await testRelayUrl(pool.proxyUrl)
         : await testProxyUrl({ proxyUrl: pool.proxyUrl });
+      const now = new Date().toISOString();
+      const latencyFields = Number.isFinite(Number(result.elapsedMs)) && Number(result.elapsedMs) >= 0
+        ? { lastLatencyMs: Math.round(Number(result.elapsedMs)), lastLatencyAt: now, lastLatencySource: "check" }
+        : {};
       try {
         await updateProxyPool(pool.id, {
           testStatus: result.ok ? "active" : "error",
           ...(result.ok ? { firstTokenTimeout: false, healthStatus: "healthy" } : {}),
-          lastTestedAt: new Date().toISOString(),
+          lastTestedAt: now,
           lastError: result.ok ? null : (result.error || `Proxy test failed with status ${result.status}`),
+          ...latencyFields,
         });
       } catch {
         // a failed write must not stall the job; the counters still move
@@ -98,12 +103,16 @@ export async function recoverErroredProxyPools() {
           ? await testRelayUrl(pool.proxyUrl)
           : await testProxyUrl({ proxyUrl: pool.proxyUrl });
         const now = new Date().toISOString();
+        const latencyFields = Number.isFinite(Number(result.elapsedMs)) && Number(result.elapsedMs) >= 0
+          ? { lastLatencyMs: Math.round(Number(result.elapsedMs)), lastLatencyAt: now, lastLatencySource: "check" }
+          : {};
         try {
           await updateProxyPool(pool.id, {
             testStatus: result.ok ? "active" : "error",
             ...(result.ok ? { healthStatus: "healthy", firstTokenTimeout: false } : {}),
             lastTestedAt: now,
             lastError: result.ok ? null : (result.error || `Proxy test failed with status ${result.status}`),
+            ...latencyFields,
           });
         } catch {
           // A failed write must not stall recovery of the remaining pools.

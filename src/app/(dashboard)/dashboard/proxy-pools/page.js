@@ -7,12 +7,6 @@ import { useNotificationStore } from "@/store/notificationStore";
 import { errorText } from "@/shared/utils/errorText";
 import { filterProxyPools, getVisibleProxyPoolSelection, updateProxyPoolSelection } from "@/shared/utils/proxyPoolSelection";
 
-function getStatusVariant(status) {
-  if (status === "active") return "success";
-  if (status === "error") return "error";
-  return "default";
-}
-
 function maskProxyUrlDisplay(rawUrl) {
   const value = String(rawUrl || "").trim();
   if (!value || value === "direct") return value;
@@ -31,6 +25,42 @@ function formatDateTime(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "Never";
   return date.toLocaleString();
+}
+
+function formatCompactTime(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) {
+    return date.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+  const mm = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  const hh = String(date.getHours()).padStart(2, "0");
+  const min = String(date.getMinutes()).padStart(2, "0");
+  return `${mm}/${dd} ${hh}:${min}`;
+}
+
+function formatLatency(ms) {
+  if (ms === null || ms === undefined || ms === "") return "—";
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n < 0) return "—";
+  if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}s`;
+  return `${Math.round(n)}ms`;
+}
+
+function getLatencyClass(ms) {
+  if (ms === null || ms === undefined || ms === "") return "text-text-muted";
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n < 0) return "text-text-muted";
+  if (n < 800) return "text-emerald-600 dark:text-emerald-400";
+  if (n < 2500) return "text-amber-600 dark:text-amber-400";
+  return "text-red-500";
 }
 
 function normalizeFormData(data = {}) {
@@ -73,8 +103,8 @@ export default function ProxyPoolsPage() {
   const [selectedIds, setSelectedIds] = useState([]);
   const [statusFilter, setStatusFilter] = useState("all");
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(50);
-  const [sort, setSort] = useState("updatedAt");
+  const [pageSize, setPageSize] = useState(10);
+  const [sort, setSort] = useState("createdAt");
   const [dir, setDir] = useState("desc");
   const [total, setTotal] = useState(0);
   const [activeCount, setActiveCount] = useState(0);
@@ -307,13 +337,9 @@ export default function ProxyPoolsPage() {
       original: {
         name: pool.name || "",
         proxyUrl: pool.proxyUrl || "",
-        noProxy: pool.noProxy || "",
-        rotateLink: pool.rotateLink || pool.rotateUrl || "",
       },
       name: pool.name || "",
       proxyUrl: pool.proxyUrl || "",
-      noProxy: pool.noProxy || "",
-      rotateLink: pool.rotateLink || pool.rotateUrl || "",
     });
   };
 
@@ -325,8 +351,6 @@ export default function ProxyPoolsPage() {
     const { original, id } = editingRow;
     if (editingRow.name.trim() !== original.name) payload.name = editingRow.name.trim();
     if (editingRow.proxyUrl.trim() !== original.proxyUrl.trim()) payload.proxyUrl = editingRow.proxyUrl.trim();
-    if (editingRow.noProxy.trim() !== original.noProxy.trim()) payload.noProxy = editingRow.noProxy.trim();
-    if (editingRow.rotateLink.trim() !== original.rotateLink.trim()) payload.rotateLink = editingRow.rotateLink.trim();
     if (payload.name === "" || (id !== "direct" && payload.proxyUrl === "")) {
       notify.error("Name and proxy URL are required");
       return;
@@ -935,13 +959,15 @@ export default function ProxyPoolsPage() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 px-1 sm:gap-6 sm:px-0">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold sm:text-2xl">Proxy Pools</h1>
+    <div className="mx-auto flex w-full max-w-none flex-col gap-3 px-1 sm:px-0">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          <Badge variant="default">Total: {total}</Badge>
+          <Badge variant="success">Active: {activeCount}</Badge>
+          {failedCount > 0 && <Badge variant="error">Failed: {failedCount}</Badge>}
         </div>
 
-        <div className="grid grid-cols-1 gap-2 sm:flex sm:items-center">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="relative" ref={relayMenuRef}>
             <Button
               size="sm"
@@ -950,7 +976,7 @@ export default function ProxyPoolsPage() {
               onClick={() => setShowRelayMenu(!showRelayMenu)}
             >
               Deploy Relay
-              <span className="material-symbols-outlined ml-1 text-[18px]">
+              <span className="material-symbols-outlined ml-1 text-[16px]">
                 {showRelayMenu ? "expand_less" : "expand_more"}
               </span>
             </Button>
@@ -1008,46 +1034,46 @@ export default function ProxyPoolsPage() {
         </div>
       </div>
 
-      <Card>
-        <div className="mb-4 flex flex-wrap items-center gap-2">
+      <Card padding="sm">
+        <div className="mb-2.5 flex flex-wrap items-center gap-2 xl:flex-nowrap">
           <Input
             placeholder="Search pool name…"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="min-w-[12rem] flex-1 sm:flex-none sm:w-64"
+            className="min-w-[9rem] flex-1 max-w-48 text-xs"
           />
-          <label className="flex items-center gap-2 text-xs text-text-muted">
-            Status
-            <select
-              id="proxy-pool-status-filter"
-              value={statusFilter}
-              disabled={bulkBusy || healthChecking}
-              onChange={(event) => { setStatusFilter(event.target.value); clearSelection(); }}
-              className="rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-text-main"
-            >
-              <option value="all">All</option>
-              <option value="enabled">Enabled</option>
-              <option value="disabled">Disabled</option>
-              <option value="failed">Failed</option>
-            </select>
-          </label>
+          <select
+            id="proxy-pool-status-filter"
+            aria-label="Status filter"
+            value={statusFilter}
+            disabled={bulkBusy || healthChecking}
+            onChange={(event) => { setStatusFilter(event.target.value); clearSelection(); }}
+            className="h-9 shrink-0 rounded-lg border border-border bg-background px-2 text-xs text-text-main"
+          >
+            <option value="all">All</option>
+            <option value="enabled">Enabled</option>
+            <option value="disabled">Disabled</option>
+            <option value="failed">Failed</option>
+          </select>
           {visiblePools.length > 0 && (
-            <label className="flex items-center gap-1.5 text-xs text-text-muted cursor-pointer">
+            <label
+              className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs text-text-muted cursor-pointer"
+              title="Select all visible rows (Shift+click to select a range)"
+            >
               <input
                 type="checkbox"
                 checked={allSelected}
                 onChange={toggleSelectAll}
                 disabled={bulkBusy || healthChecking}
-                className="size-4 rounded border-black/20 dark:border-white/20"
+                className="size-3.5 rounded border-black/20 dark:border-white/20"
               />
-              {allSelected ? "Unselect all visible" : "Select all visible"}
+              {allSelected ? "Unselect" : "Select all"}
             </label>
           )}
-          <Badge variant="default">Total: {total}</Badge>
-          <Badge variant="success">Active: {activeCount}</Badge>
-          {failedCount > 0 && <Badge variant="error">Failed: {failedCount}</Badge>}
-          <span className="text-xs text-text-muted">Showing {visiblePools.length} · Shift+click to select a range</span>
-          <div className="ml-auto flex flex-wrap items-center gap-2">
+          <span className="hidden shrink-0 whitespace-nowrap text-xs text-text-muted lg:inline">
+            {visiblePools.length}/{total}
+          </span>
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
             <Button
               size="sm"
               variant="secondary"
@@ -1056,14 +1082,14 @@ export default function ProxyPoolsPage() {
               disabled={healthChecking || bulkBusy || total === 0}
             >
               {healthChecking
-                ? `Checking ${healthProgress.current}/${healthProgress.total}`
+                ? `${healthProgress.current}/${healthProgress.total}`
                 : selectedIds.length > 0
-                  ? `Health Check (${selectedIds.length})`
-                  : "Health Check (all)"}
+                  ? `Check (${selectedIds.length})`
+                  : "Health Check"}
             </Button>
             {failedCount > 0 && (
               <Button size="sm" variant="danger" icon="delete" onClick={handleDeleteFailed} disabled={bulkBusy || healthChecking}>
-                Delete failed ({failedCount})
+                Del failed ({failedCount})
               </Button>
             )}
             <Button size="sm" variant="danger" icon="delete_forever" onClick={handleDeleteAll} disabled={bulkBusy || healthChecking || total === 0}>
@@ -1073,7 +1099,7 @@ export default function ProxyPoolsPage() {
         </div>
 
         {(selectedIds.length > 0 || healthChecking) && (
-          <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2">
+          <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-1.5">
             <span className="material-symbols-outlined text-[18px] text-primary">checklist</span>
             <span className="text-xs font-medium text-primary">
               {selectedIds.length > 0 ? `${selectedIds.length} selected` : "All pools"}
@@ -1111,31 +1137,35 @@ export default function ProxyPoolsPage() {
             <Button icon="add" onClick={openCreateModal}>Add Proxy Pool</Button>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1100px] text-left text-sm">
+          <div className="w-full overflow-hidden">
+            <table className="w-full table-fixed text-left text-xs">
               <thead>
-                <tr className="border-b border-black/10 text-xs uppercase tracking-wide text-text-muted dark:border-white/10">
-                  <th className="w-10 px-2 py-2" />
-                  <th className="px-3 py-2">
-                    <button type="button" className="inline-flex items-center gap-1 hover:text-text-main" onClick={() => toggleSort("name")}>
+                <tr className="border-b border-black/10 text-[11px] uppercase tracking-wide text-text-muted dark:border-white/10">
+                  <th className="w-[3%] px-1 py-2" />
+                  <th className="w-[15%] px-2 py-2 whitespace-nowrap">
+                    <button type="button" className="inline-flex items-center gap-0.5 hover:text-text-main" onClick={() => toggleSort("name")}>
                       Name {sort === "name" ? (dir === "asc" ? "↑" : "↓") : "↕"}
                     </button>
                   </th>
-                  <th className="px-3 py-2">Proxy URL / Bypass</th>
-                  <th className="px-3 py-2">Type</th>
-                  <th className="px-3 py-2">
-                    <button type="button" className="inline-flex items-center gap-1 hover:text-text-main" onClick={() => toggleSort("testStatus")}>
+                  <th className="w-[27%] px-2 py-2 whitespace-nowrap">Proxy URL</th>
+                  <th className="w-[6%] px-1.5 py-2 whitespace-nowrap">Type</th>
+                  <th className="w-[12%] px-1.5 py-2 whitespace-nowrap">
+                    <button type="button" className="inline-flex items-center gap-0.5 hover:text-text-main" onClick={() => toggleSort("testStatus")}>
                       Status {sort === "testStatus" ? (dir === "asc" ? "↑" : "↓") : "↕"}
                     </button>
                   </th>
-                  <th className="px-3 py-2">Bound</th>
-                  <th className="px-3 py-2">Rotate</th>
-                  <th className="px-3 py-2">
-                    <button type="button" className="inline-flex items-center gap-1 hover:text-text-main" onClick={() => toggleSort("lastTestedAt")}>
-                      Last tested {sort === "lastTestedAt" ? (dir === "asc" ? "↑" : "↓") : "↕"}
+                  <th className="w-[8%] px-1.5 py-2 whitespace-nowrap">
+                    <button type="button" className="inline-flex items-center gap-0.5 hover:text-text-main" onClick={() => toggleSort("lastLatencyMs")}>
+                      Latency {sort === "lastLatencyMs" ? (dir === "asc" ? "↑" : "↓") : "↕"}
                     </button>
                   </th>
-                  <th className="px-3 py-2 text-right">Actions</th>
+                  <th className="w-[5%] px-1 py-2 text-center whitespace-nowrap">Bnd</th>
+                  <th className="w-[11%] px-1.5 py-2 whitespace-nowrap">
+                    <button type="button" className="inline-flex items-center gap-0.5 hover:text-text-main" onClick={() => toggleSort("lastTestedAt")}>
+                      Tested {sort === "lastTestedAt" ? (dir === "asc" ? "↑" : "↓") : "↕"}
+                    </button>
+                  </th>
+                  <th className="w-[132px] px-1.5 py-2 text-right whitespace-nowrap">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/[0.04] dark:divide-white/[0.05]">
@@ -1143,9 +1173,23 @@ export default function ProxyPoolsPage() {
                   const isDirect = pool.id === "direct" || pool.type === "direct" || pool.name === "Direct";
                   const rotateLink = pool.rotateLink || pool.rotateUrl || "";
                   const isEditing = editingRow?.id === pool.id;
+                  const testedTooltip = [
+                    `Last tested: ${formatDateTime(pool.lastTestedAt)}`,
+                    pool.lastExitIp ? `Exit IP: ${pool.lastExitIp}` : null,
+                    pool.lastError ? `Error: ${pool.lastError}` : null,
+                    pool.createdAt ? `Created: ${formatDateTime(pool.createdAt)}` : null,
+                  ].filter(Boolean).join("\n");
+                  const latencyTooltip = pool.lastLatencyMs != null
+                    ? `${Math.round(Number(pool.lastLatencyMs))}ms (${pool.lastLatencySource === "live" ? "live" : "check"} · ${formatDateTime(pool.lastLatencyAt)})`
+                    : "No latency recorded yet";
+                  const statusDotClass = (pool.healthStatus === "failed" || pool.testStatus === "error")
+                    ? "bg-red-500"
+                    : pool.testStatus === "active"
+                      ? "bg-emerald-500"
+                      : "bg-zinc-400";
                   return (
-                    <tr key={pool.id} className={isEditing ? "bg-primary/[0.03]" : undefined}>
-                      <td className="px-2 py-3 align-top">
+                    <tr key={pool.id} className={`h-9 ${isEditing ? "bg-primary/[0.03]" : "hover:bg-black/[0.02] dark:hover:bg-white/[0.02]"}`}>
+                      <td className="px-1 py-1 align-middle">
                         {!isDirect ? (
                           <input
                             type="checkbox"
@@ -1153,136 +1197,113 @@ export default function ProxyPoolsPage() {
                             onChange={(e) => toggleSelect(pool.id, e.target.checked, e.nativeEvent.shiftKey === true)}
                             disabled={bulkBusy || healthChecking}
                             aria-label={`Select ${pool.name}`}
-                            className="size-4 rounded border-black/20 dark:border-white/20"
+                            className="size-3.5 rounded border-black/20 dark:border-white/20"
                           />
                         ) : null}
                       </td>
-                      <td className="max-w-[15rem] px-3 py-3 align-top">
+                      <td className="overflow-hidden px-2 py-1 align-middle whitespace-nowrap">
                         {isEditing ? (
                           <input
                             value={editingRow.name}
                             onChange={(e) => setEditingRow((prev) => ({ ...prev, name: e.target.value }))}
                             disabled={savingRowId === pool.id}
-                            className="w-full rounded border border-black/10 bg-background px-2 py-1 text-sm dark:border-white/10"
+                            className="w-full rounded border border-black/10 bg-background px-1.5 py-0.5 text-xs dark:border-white/10"
                           />
                         ) : (
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate font-medium">{pool.name}</span>
-                            {isDirect ? (
-                              <Badge variant="default" size="sm" className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-medium">
-                                Direct
-                              </Badge>
+                          <div className="flex min-w-0 items-center gap-1" title={`${pool.name}\nCreated: ${formatDateTime(pool.createdAt)}`}>
+                            <span className="truncate font-medium text-text-main">{pool.name}</span>
+                            {rotateLink ? (
+                              <span className="material-symbols-outlined shrink-0 text-[13px] text-sky-500" title={`Rotate: ${rotateLink}`}>sync</span>
                             ) : null}
                           </div>
                         )}
                       </td>
-                      <td className="max-w-[18rem] px-3 py-3 align-top">
+                      <td className="overflow-hidden px-2 py-1 align-middle whitespace-nowrap">
                         {isEditing ? (
-                          <div className="flex flex-col gap-1">
-                            <input
-                              value={editingRow.proxyUrl}
-                              onChange={(e) => setEditingRow((prev) => ({ ...prev, proxyUrl: e.target.value }))}
-                              disabled={isDirect || savingRowId === pool.id}
-                              placeholder="http://host:port"
-                              className="w-full rounded border border-black/10 bg-background px-2 py-1 font-mono text-xs dark:border-white/10 disabled:opacity-60"
-                            />
-                            {!isDirect && (
-                              <input
-                                value={editingRow.noProxy}
-                                onChange={(e) => setEditingRow((prev) => ({ ...prev, noProxy: e.target.value }))}
-                                disabled={savingRowId === pool.id}
-                                placeholder="No proxy: localhost,.internal"
-                                className="w-full rounded border border-black/10 bg-background px-2 py-1 font-mono text-xs dark:border-white/10"
-                              />
-                            )}
-                          </div>
+                          <input
+                            value={editingRow.proxyUrl}
+                            onChange={(e) => setEditingRow((prev) => ({ ...prev, proxyUrl: e.target.value }))}
+                            disabled={isDirect || savingRowId === pool.id}
+                            placeholder="http://host:port"
+                            className="w-full rounded border border-black/10 bg-background px-1.5 py-0.5 font-mono text-[11px] dark:border-white/10 disabled:opacity-60"
+                          />
                         ) : (
-                          <div>
-                            <p className="truncate font-mono text-xs text-text-main" title={isDirect ? "Direct" : maskProxyUrlDisplay(pool.proxyUrl)}>
-                              {isDirect ? "Direct (No Proxy)" : maskProxyUrlDisplay(pool.proxyUrl)}
-                            </p>
-                            {!isDirect && pool.noProxy ? <p className="truncate text-[11px] text-text-muted">No proxy: {pool.noProxy}</p> : null}
-                          </div>
+                          <p
+                            className="truncate font-mono text-[11px] text-text-main"
+                            title={isDirect ? "Direct (No Proxy)" : `${maskProxyUrlDisplay(pool.proxyUrl)}${pool.noProxy ? `\nNo proxy: ${pool.noProxy}` : ""}`}
+                          >
+                            {isDirect ? "Direct (No Proxy)" : maskProxyUrlDisplay(pool.proxyUrl)}
+                          </p>
                         )}
                       </td>
-                      <td className="px-3 py-3 align-top">
-                        <Badge variant="default" size="sm">{(pool.type || "http").replace(" relay", "")}</Badge>
+                      <td className="overflow-hidden px-1.5 py-1 align-middle whitespace-nowrap">
+                        <span className="inline-block truncate rounded bg-black/5 px-1.5 py-0.5 text-[10px] font-medium text-text-muted dark:bg-white/10">
+                          {(pool.type || "http").replace(" relay", "")}
+                        </span>
                       </td>
-                      <td className="px-3 py-3 align-top">
-                        <div className="flex items-center gap-2">
+                      <td className="overflow-hidden px-1.5 py-1 align-middle whitespace-nowrap">
+                        <div className="flex items-center gap-1.5" title={`Enabled: ${pool.isActive ? "yes" : "no"} · Test: ${pool.testStatus || "unknown"}${pool.healthStatus === "failed" ? " (health failed)" : ""}`}>
                           <Toggle
                             size="sm"
                             checked={pool.isActive === true}
                             onChange={() => handleToggleActive(pool)}
                             title={pool.isActive ? "Disable" : "Enable"}
                           />
-                          <Badge variant={pool.isActive ? "success" : "default"} size="sm">
-                            {pool.isActive ? "active" : "inactive"}
-                          </Badge>
-                        </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-1">
-                          <Badge variant={getStatusVariant(pool.testStatus)} size="sm" dot>
-                            {pool.testStatus || "unknown"}
-                          </Badge>
-                          {pool.healthStatus === "failed" && <Badge variant="error" size="sm">health failed</Badge>}
+                          <span className={`inline-block size-2 shrink-0 rounded-full ${statusDotClass}`} />
+                          <span className="truncate text-[11px] text-text-muted">
+                            {pool.healthStatus === "failed" ? "fail" : (pool.testStatus || "—")}
+                          </span>
                         </div>
                       </td>
-                      <td className="px-3 py-3 align-top">
-                        <Badge variant="default" size="sm">{pool.boundConnectionCount || 0}</Badge>
+                      <td className="overflow-hidden px-1.5 py-1 align-middle whitespace-nowrap font-mono text-[11px]" title={latencyTooltip}>
+                        <span className={getLatencyClass(pool.lastLatencyMs)}>
+                          {formatLatency(pool.lastLatencyMs)}
+                        </span>
                       </td>
-                      <td className="max-w-[13rem] px-3 py-3 align-top">
-                        {isEditing ? (
-                          <input
-                            value={editingRow.rotateLink}
-                            onChange={(e) => setEditingRow((prev) => ({ ...prev, rotateLink: e.target.value }))}
-                            disabled={savingRowId === pool.id}
-                            placeholder="Rotate link"
-                            className="w-full rounded border border-black/10 bg-background px-2 py-1 font-mono text-xs dark:border-white/10"
-                          />
-                        ) : rotateLink ? (
-                          <div>
-                            <p className="truncate font-mono text-xs text-sky-600 dark:text-sky-400" title={rotateLink}>{rotateLink}</p>
-                            <p className="text-[11px] text-text-muted">
-                              {pool.lastRotatedAt ? `Rotated: ${formatDateTime(pool.lastRotatedAt)}` : "Not rotated yet"}
-                            </p>
-                          </div>
-                        ) : (
-                          <span className="text-xs text-text-muted">—</span>
-                        )}
+                      <td className="px-1 py-1 text-center align-middle whitespace-nowrap">
+                        <span className="inline-block rounded bg-black/5 px-1.5 py-0.5 text-[10px] font-medium text-text-muted dark:bg-white/10">
+                          {pool.boundConnectionCount || 0}
+                        </span>
                       </td>
-                      <td className="max-w-[14rem] px-3 py-3 align-top">
-                        <p className="text-xs text-text-muted">Last tested: {formatDateTime(pool.lastTestedAt)}</p>
-                        {pool.lastError ? (
-                          <p className="truncate text-[11px] text-red-500" title={pool.lastError}>{pool.lastError}</p>
-                        ) : null}
-                        {!isDirect && pool.lastExitIp ? (
-                          <p className="text-[11px] text-text-muted">
-                            Exit IP: <span className="font-mono text-text-main">{pool.lastExitIp}</span>
-                          </p>
-                        ) : null}
+                      <td className="overflow-hidden px-1.5 py-1 align-middle whitespace-nowrap font-mono text-[11px] text-text-muted" title={testedTooltip}>
+                        <span className={pool.lastError ? "text-red-500" : undefined}>
+                          {formatCompactTime(pool.lastTestedAt)}
+                        </span>
                       </td>
-                      <td className="px-3 py-3 align-top">
-                        <div className="flex items-center justify-end gap-1">
+                      <td className="px-1.5 py-1 align-middle whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-0.5">
                           {isEditing ? (
                             <>
-                              <Button size="sm" onClick={saveInlineEdit} disabled={savingRowId === pool.id}>
-                                {savingRowId === pool.id ? "Saving..." : "Save"}
-                              </Button>
-                              <Button size="sm" variant="ghost" onClick={cancelInlineEdit} disabled={savingRowId === pool.id}>
-                                Cancel
-                              </Button>
+                              <button
+                                onClick={saveInlineEdit}
+                                className="rounded p-1 text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
+                                title="Save"
+                                disabled={savingRowId === pool.id}
+                              >
+                                <span className="material-symbols-outlined text-[16px]">
+                                  {savingRowId === pool.id ? "progress_activity" : "check"}
+                                </span>
+                              </button>
+                              <button
+                                onClick={cancelInlineEdit}
+                                className="rounded p-1 text-text-muted hover:bg-black/5 dark:hover:bg-white/5"
+                                title="Cancel"
+                                disabled={savingRowId === pool.id}
+                              >
+                                <span className="material-symbols-outlined text-[16px]">close</span>
+                              </button>
                             </>
                           ) : (
                             <>
                               {rotateLink && (
                                 <button
                                   onClick={() => handleRotate(pool.id)}
-                                  className="p-2 rounded hover:bg-sky-500/10 text-text-muted hover:text-sky-500"
+                                  className="rounded p-1 text-text-muted hover:bg-sky-500/10 hover:text-sky-500"
                                   title="Rotate IP"
                                   disabled={rotatingId === pool.id}
                                 >
                                   <span
-                                    className="material-symbols-outlined text-[18px]"
+                                    className="material-symbols-outlined text-[15px]"
                                     style={rotatingId === pool.id ? { animation: "spin 1s linear infinite" } : undefined}
                                   >
                                     {rotatingId === pool.id ? "progress_activity" : "sync"}
@@ -1291,12 +1312,12 @@ export default function ProxyPoolsPage() {
                               )}
                               <button
                                 onClick={() => handleTest(pool.id)}
-                                className="p-2 rounded hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary"
+                                className="rounded p-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
                                 title="Test proxy"
                                 disabled={testingId === pool.id}
                               >
                                 <span
-                                  className="material-symbols-outlined text-[18px]"
+                                  className="material-symbols-outlined text-[15px]"
                                   style={testingId === pool.id ? { animation: "spin 1s linear infinite" } : undefined}
                                 >
                                   {testingId === pool.id ? "progress_activity" : "science"}
@@ -1304,25 +1325,25 @@ export default function ProxyPoolsPage() {
                               </button>
                               <button
                                 onClick={() => startInlineEdit(pool)}
-                                className="p-2 rounded hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary"
+                                className="rounded p-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
                                 title="Edit inline"
                               >
-                                <span className="material-symbols-outlined text-[18px]">edit</span>
+                                <span className="material-symbols-outlined text-[15px]">edit</span>
                               </button>
                               <button
                                 onClick={() => openEditModal(pool)}
-                                className="p-2 rounded hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary"
+                                className="rounded p-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
                                 title="Advanced edit"
                               >
-                                <span className="material-symbols-outlined text-[18px]">tune</span>
+                                <span className="material-symbols-outlined text-[15px]">tune</span>
                               </button>
                               {!isDirect && (
                                 <button
                                   onClick={() => handleDelete(pool)}
-                                  className="p-2 rounded hover:bg-red-500/10 text-red-500"
+                                  className="rounded p-1 text-red-500 hover:bg-red-500/10"
                                   title="Delete"
                                 >
-                                  <span className="material-symbols-outlined text-[18px]">delete</span>
+                                  <span className="material-symbols-outlined text-[15px]">delete</span>
                                 </button>
                               )}
                             </>

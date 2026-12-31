@@ -159,6 +159,29 @@ function resolveCooldownMsForStatus(res) {
   return res?.status >= 500 ? PROXY_HOST_COOLDOWN_ERROR_MS : PROXY_HOST_COOLDOWN_DEFAULT_MS;
 }
 
+// Lightweight in-memory latest live latency per proxy pool id (merged with
+// SQLite health-check latency by GET /api/proxy-pools so live traffic never
+// adds SQLite writes to the hot path).
+const LIVE_LATENCY_MAX_ENTRIES = 2000;
+function getLiveLatencyStore() {
+  if (!(globalThis.__trouterProxyLatency instanceof Map)) {
+    globalThis.__trouterProxyLatency = new Map();
+  }
+  return globalThis.__trouterProxyLatency;
+}
+
+export function recordLiveProxyLatency(poolId, latencyMs, source = "live") {
+  const id = normalizeString(poolId);
+  const ms = Math.round(Number(latencyMs));
+  if (!id || !Number.isFinite(ms) || ms < 0) return;
+  const store = getLiveLatencyStore();
+  if (store.size >= LIVE_LATENCY_MAX_ENTRIES && !store.has(id)) {
+    store.delete(store.keys().next().value);
+  }
+  store.delete(id);
+  store.set(id, { ms, at: new Date().toISOString(), source });
+}
+
 export function resetProxyHostCooldownsForTests() {
   proxyHostCooldowns.clear();
 }
@@ -722,6 +745,7 @@ function buildProxyCandidateList(proxyOptions, proxyUrl) {
   }
   if (proxyUrl && proxyUrl !== "direct") {
     return [{
+      id: normalizeString(proxyOptions?.proxyPoolId) || normalizeString(proxyOptions?.proxyPool?.id) || "",
       proxyUrl,
       rotateLink: proxyOptions?.proxyPool?.rotateLink || proxyOptions?.proxyPool?.rotateUrl || proxyOptions?.rotateLink || "",
       noProxy: proxyOptions?.noProxy || proxyOptions?.connectionNoProxy || "",
@@ -778,6 +802,8 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
   // Vercel relay: forward request via relay headers
   const vercelRelayUrl = normalizeString(proxyOptions?.vercelRelayUrl);
   if (vercelRelayUrl) {
+    const relayStartedAt = Date.now();
+    const relayPoolId = normalizeString(proxyOptions?.proxyPoolId) || normalizeString(proxyOptions?.proxyPool?.id);
     const parsed = new URL(targetUrl);
     const baseHeaders = options.headers instanceof Headers
       ? Object.fromEntries(options.headers.entries())
@@ -788,9 +814,10 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       "x-relay-path": `${parsed.pathname}${parsed.search}`,
     };
     const relayRes = await resolveBaseFetch()(vercelRelayUrl, { ...options, headers: relayHeaders, _inProxyAware: true });
+    if (relayPoolId) recordLiveProxyLatency(relayPoolId, Date.now() - relayStartedAt, "live");
     return tagProxyUsed(relayRes, {
       proxied: true,
-      poolId: normalizeString(proxyOptions?.proxyPoolId) || null,
+      poolId: relayPoolId || null,
       poolName: normalizeString(proxyOptions?.proxyPool?.name) || null,
       host: safeProxyHost(vercelRelayUrl),
       type: proxyOptions?.proxyPool?.type || "relay",
@@ -825,14 +852,20 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     let mitmFallbackReason = null;
     if (proxyUrl) {
       // Proxy resolves DNS externally (not affected by /etc/hosts) — use proxy directly
+      const mitmStartedAt = Date.now();
+      const mitmPoolId = normalizeString(proxyOptions?.proxyPoolId) || normalizeString(proxyOptions?.proxyPool?.id);
       try {
         const viaProxy = await fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket);
+        if (mitmPoolId) recordLiveProxyLatency(mitmPoolId, Date.now() - mitmStartedAt, "live");
         return tagProxyUsed(viaProxy, describeProxyCandidate(
-          { proxyUrl, proxyPool: proxyOptions?.proxyPool || null, id: proxyOptions?.proxyPoolId },
+          { proxyUrl, proxyPool: proxyOptions?.proxyPool || null, id: mitmPoolId || proxyOptions?.proxyPoolId },
           proxyOptions,
           { type: "mitm-bypass" }
         ));
       } catch (proxyError) {
+        if (mitmPoolId && !options.signal?.aborted) {
+          recordLiveProxyLatency(mitmPoolId, Date.now() - mitmStartedAt, "live");
+        }
         if (proxyOptions?.strictProxy === true) {
           throw tagProxyFailure(
             new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`),
@@ -1048,6 +1081,9 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
           }
           releaseCandidate(true);
 
+          const attemptLatencyMs = Date.now() - attemptStartedAt;
+          const candidatePoolId = normalizeString(candidate.id) || normalizeString(candidate.proxyPool?.id);
+          if (candidatePoolId) recordLiveProxyLatency(candidatePoolId, attemptLatencyMs, "live");
           // A status in the rotate list means the exit is spent, not that the
           // request was malformed: rotate that proxy's IP and try the next one.
           if (res && rotateStatuses.includes(res.status)) {
@@ -1114,6 +1150,10 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
             (candidateTimedOut && cutByPhaseDeadline)
           );
           const isLocalDepError = proxyError?.name === "OpencodeTlsUnavailableError";
+          const candidatePoolId = normalizeString(candidate.id) || normalizeString(candidate.proxyPool?.id);
+          if (candidatePoolId && !isSharedBudgetExpiry && !isLocalDepError) {
+            recordLiveProxyLatency(candidatePoolId, Date.now() - attemptStartedAt, "live");
+          }
           if (!curRotateLink && !isSharedBudgetExpiry && !isLocalDepError) {
             markProxyHostCooldown(targetHost, curProxyUrl || candidate.vercelRelayUrl, PROXY_HOST_COOLDOWN_ERROR_MS, cooldownScope);
           }
