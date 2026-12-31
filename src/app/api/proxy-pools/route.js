@@ -112,8 +112,13 @@ function comparePools(a, b, sort = "createdAt", dir = "desc") {
     return av === bv ? tie() : (String(av) < String(bv) ? -1 : 1) * mult;
   }
   if (sort === "lastLatencyMs") {
-    const av = Number.isFinite(Number(a.lastLatencyMs)) ? Number(a.lastLatencyMs) : null;
-    const bv = Number.isFinite(Number(b.lastLatencyMs)) ? Number(b.lastLatencyMs) : null;
+    const parseLatency = (v) => {
+      if (v === null || v === undefined || v === "") return null;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+    const av = parseLatency(a.lastLatencyMs);
+    const bv = parseLatency(b.lastLatencyMs);
     if (av === null && bv === null) return tie();
     if (av === null) return 1;
     if (bv === null) return -1;
@@ -220,7 +225,14 @@ export async function GET(request) {
     proxyPools = proxyPools.map(mergeLiveLatency);
     proxyPools.sort((a, b) => comparePools(a, b, sort, dir));
     if (search) {
-      proxyPools = proxyPools.filter((pool) => String(pool.name ?? "").toLowerCase().includes(search));
+      proxyPools = proxyPools.filter((pool) => {
+        const name = String(pool.name ?? "").toLowerCase();
+        const rawUrl = String(pool.proxyUrl ?? "");
+        const at = rawUrl.lastIndexOf("@");
+        const hostPort = (at >= 0 ? rawUrl.slice(at + 1) : rawUrl).toLowerCase();
+        const rotate = String(pool.rotateLink || pool.rotateUrl || "").toLowerCase();
+        return name.includes(search) || hostPort.includes(search) || rotate.includes(search);
+      });
     }
     if (status === "active" || status === "enabled") {
       proxyPools = proxyPools.filter((pool) => pool.isActive === true);

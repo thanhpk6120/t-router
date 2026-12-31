@@ -1047,7 +1047,7 @@ export default function ProxyPoolsPage() {
             aria-label="Status filter"
             value={statusFilter}
             disabled={bulkBusy || healthChecking}
-            onChange={(event) => { setStatusFilter(event.target.value); clearSelection(); }}
+            onChange={(event) => { setStatusFilter(event.target.value); setPage(1); clearSelection(); }}
             className="h-9 shrink-0 rounded-lg border border-border bg-background px-2 text-xs text-text-main"
           >
             <option value="all">All</option>
@@ -1139,33 +1139,44 @@ export default function ProxyPoolsPage() {
         ) : (
           <div className="w-full overflow-hidden">
             <table className="w-full table-fixed text-left text-xs">
+              <colgroup>
+                <col className="w-7" />
+                <col className="w-[140px]" />
+                <col />
+                <col className="w-[50px]" />
+                <col className="w-[92px]" />
+                <col className="w-[64px]" />
+                <col className="w-[40px]" />
+                <col className="w-[74px]" />
+                <col className="w-[128px]" />
+              </colgroup>
               <thead>
                 <tr className="border-b border-black/10 text-[11px] uppercase tracking-wide text-text-muted dark:border-white/10">
-                  <th className="w-[3%] px-1 py-2" />
-                  <th className="w-[15%] px-2 py-2 whitespace-nowrap">
+                  <th className="px-1 py-1.5" />
+                  <th className="px-1.5 py-1.5 whitespace-nowrap">
                     <button type="button" className="inline-flex items-center gap-0.5 hover:text-text-main" onClick={() => toggleSort("name")}>
                       Name {sort === "name" ? (dir === "asc" ? "↑" : "↓") : "↕"}
                     </button>
                   </th>
-                  <th className="w-[27%] px-2 py-2 whitespace-nowrap">Proxy URL</th>
-                  <th className="w-[6%] px-1.5 py-2 whitespace-nowrap">Type</th>
-                  <th className="w-[12%] px-1.5 py-2 whitespace-nowrap">
+                  <th className="px-1.5 py-1.5 whitespace-nowrap">Proxy URL</th>
+                  <th className="px-1 py-1.5 whitespace-nowrap">Type</th>
+                  <th className="px-1 py-1.5 whitespace-nowrap">
                     <button type="button" className="inline-flex items-center gap-0.5 hover:text-text-main" onClick={() => toggleSort("testStatus")}>
                       Status {sort === "testStatus" ? (dir === "asc" ? "↑" : "↓") : "↕"}
                     </button>
                   </th>
-                  <th className="w-[8%] px-1.5 py-2 whitespace-nowrap">
+                  <th className="px-1 py-1.5 whitespace-nowrap">
                     <button type="button" className="inline-flex items-center gap-0.5 hover:text-text-main" onClick={() => toggleSort("lastLatencyMs")}>
                       Latency {sort === "lastLatencyMs" ? (dir === "asc" ? "↑" : "↓") : "↕"}
                     </button>
                   </th>
-                  <th className="w-[5%] px-1 py-2 text-center whitespace-nowrap">Bnd</th>
-                  <th className="w-[11%] px-1.5 py-2 whitespace-nowrap">
+                  <th className="px-1 py-1.5 text-center whitespace-nowrap">Bnd</th>
+                  <th className="px-1 py-1.5 whitespace-nowrap">
                     <button type="button" className="inline-flex items-center gap-0.5 hover:text-text-main" onClick={() => toggleSort("lastTestedAt")}>
                       Tested {sort === "lastTestedAt" ? (dir === "asc" ? "↑" : "↓") : "↕"}
                     </button>
                   </th>
-                  <th className="w-[132px] px-1.5 py-2 text-right whitespace-nowrap">Actions</th>
+                  <th className="px-1 py-1.5 text-right whitespace-nowrap">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/[0.04] dark:divide-white/[0.05]">
@@ -1188,7 +1199,7 @@ export default function ProxyPoolsPage() {
                       ? "bg-emerald-500"
                       : "bg-zinc-400";
                   return (
-                    <tr key={pool.id} className={`h-9 ${isEditing ? "bg-primary/[0.03]" : "hover:bg-black/[0.02] dark:hover:bg-white/[0.02]"}`}>
+                    <tr key={pool.id} className={`h-8 ${isEditing ? "bg-primary/[0.03]" : "hover:bg-black/[0.02] dark:hover:bg-white/[0.02]"}`}>
                       <td className="px-1 py-1 align-middle">
                         {!isDirect ? (
                           <input
