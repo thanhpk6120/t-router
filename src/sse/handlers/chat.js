@@ -8,6 +8,7 @@ import {
   isValidApiKey,
 } from "../services/auth.js";
 import { handleAntigravityQuotaError, clearAntigravityStrikes } from "../services/antigravityQuota.js";
+import { noteLeastBusyRelease } from "open-sse/services/leastBusy.js";
 import { resolveComboMemberAttemptCap } from "../services/memberFailover.js";
 import { dispatchCombo, createVariantHelpers, withBreakerSuccess, memberCallArgs } from "../services/comboDispatch.js";
 import { getSettings, getApiKeyByKey, resolvePromptInjections, resolvePromptInjectionMeta, resolveVariantSampling, applyVariantSampling, resolveBriefLevel, recordRtkSavings, getInjectVariants, getProviderConnections, recordPromptInjectFire, classifyInjectStack, getInjectKeyModelPrompts, getComboByName, cleanEntry } from "@/lib/localDb";
@@ -862,12 +863,23 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const claudeError = provider === "claude"
       ? classifyClaudeError(result.status, result.error, result.response?.headers)
       : null;
+    // Single-flight probe skipped: do not penalize or rotate accounts that never
+    // sent a request upstream; return immediately so combo/model fallback proceeds.
+    if (result.singleFlightSkipped === true) {
+      if (credentials.connectionId && credentials.connectionId !== "noauth") {
+        noteLeastBusyRelease(credentials.connectionId, true);
+      }
+      return result.response;
+    }
+
     // Antigravity 409/429: refresh live quota to get exact resetAt before locking
+    const effectiveStatus = result.upstreamStatus ?? result.status;
+    const skipAuthQuarantine = result.proxyExhausted === true;
     let quotaResetMs = null;
     let resetsAtMs = result.resetsAtMs || claudeError?.resetsAtMs;
-    if (provider === "antigravity" && (result.status === 409 || result.status === 429)) {
+    if (provider === "antigravity" && (effectiveStatus === 409 || effectiveStatus === 429)) {
       quotaResetMs = await handleAntigravityQuotaError(
-        credentials.connectionId, result.status, model,
+        credentials.connectionId, effectiveStatus, model,
         refreshedCredentials.accessToken, credentials.providerSpecificData
       );
       if (quotaResetMs) resetsAtMs = quotaResetMs;
@@ -885,10 +897,11 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       if (recorded) {
         lastUpstreamResponse = result.response;
         try {
-          await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, resetsAtMs, {
+          await markAccountUnavailable(credentials.connectionId, effectiveStatus, result.error, provider, model, resetsAtMs, {
             skipModelLock: true,
             skipAutoRecovery: true,
             forceBookkeeping: true,
+            ...(skipAuthQuarantine ? { skipAuthQuarantine: true } : {}),
           });
         } catch (err) {
           log.warn("FALLBACK", `cooldown bookkeeping failed for ${credentials.connectionId}: ${err?.message || err}`);
@@ -897,7 +910,10 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       shouldFallback = true;
     } else {
       try {
-        shouldFallback = (await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, resetsAtMs)).shouldFallback;
+        shouldFallback = (await markAccountUnavailable(
+          credentials.connectionId, effectiveStatus, result.error, provider, model, resetsAtMs,
+          skipAuthQuarantine ? { skipAuthQuarantine: true } : undefined,
+        )).shouldFallback;
       } catch (err) {
         // Fail open: bookkeeping must never kill the request — fall back to
         // the next account even if the lock could not be recorded.

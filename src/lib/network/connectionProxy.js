@@ -65,8 +65,12 @@ export function resetProxyRotation(providerId) {
 // A proxy that missed the provider's fallback first-token budget is marked
 // failed so later requests skip it. The recovery job (and any manual test)
 // flips testStatus back to "active" once the proxy answers again.
-export async function markProxyPoolFirstTokenTimeout(poolId, timeoutMs) {
+export async function markProxyPoolFirstTokenTimeout(poolId, timeoutMs, { phase = "connect" } = {}) {
   if (!poolId || poolId === "direct") return;
+  // Post-headers TTFT stall means the proxy itself answered 200 OK and only the
+  // upstream model stalled; avoid flipping the pool's persistent testStatus to
+  // "error" (proxyFetch already demotes it short-term in memory for this host).
+  if (phase === "ttft") return;
   const seconds = Math.round(Number(timeoutMs || 0) / 1000);
   try {
     const { updateProxyPool } = await import("../db/repos/proxyPoolsRepo.js");
@@ -335,6 +339,7 @@ export async function resolveConnectionProxyConfig(
             vercelRelayUrl: proxyUrl,
             directActive: false,
             proxyIntended: true,
+            proxySource,
             candidateProxies: candidateProxies.length > 0 ? candidateProxies : null,
           };
         }
@@ -352,6 +357,7 @@ export async function resolveConnectionProxyConfig(
           strictProxy: proxyPool.strictProxy === true,
           directActive: false,
           proxyIntended: true,
+          proxySource,
           candidateProxies: candidateProxies.length > 0 ? candidateProxies : null,
         };
       }

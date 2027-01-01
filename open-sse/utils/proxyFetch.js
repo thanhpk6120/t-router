@@ -80,7 +80,66 @@ const PROXY_HOST_COOLDOWN_ERROR_MS = 45_000;
 const PROXY_HOST_COOLDOWN_MIN_MS = 5_000;
 const PROXY_HOST_COOLDOWN_MAX_MS = 120_000;
 const ALL_COOLED_DOWN_PROBE_LIMIT = 2;
-const proxyHostCooldowns = new Map(); // `${targetHost}\0${proxyKey}` -> expiresAtMs
+const proxyHostCooldowns = new Map(); // `${scope}\0${targetHost}\0${proxyKey}` -> expiresAtMs
+const inFlightPoolProbes = new Map(); // `${scope}\0${targetHost}\0${poolSetKey}` -> true
+const poolLastExhausted = new Map(); // `${scope}\0${targetHost}\0${poolSetKey}` -> { at, expiresAt, lastStatus, uniformStatus, retryAfter }
+const POOL_EXHAUSTED_MAX_ENTRIES = 500;
+const POOL_EXHAUSTED_TTL_MS = PROXY_HOST_COOLDOWN_DEFAULT_MS + 10_000;
+
+function candidateSetKey(candidates) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return "";
+  const ids = candidates
+    .map((c) => proxyIdentityKey(c?.proxyUrl || c?.vercelRelayUrl || ""))
+    .filter(Boolean)
+    .sort();
+  if (!ids.length) return "";
+  return createHash("sha256").update(ids.join(",")).digest("hex").slice(0, 16);
+}
+
+function getRoutingLatencyStore() {
+  if (!(globalThis.__trouterProxyRoutingLatency instanceof Map)) {
+    globalThis.__trouterProxyRoutingLatency = new Map();
+  }
+  return globalThis.__trouterProxyRoutingLatency;
+}
+
+function recordRoutingProxyLatency(poolId, latencyMs) {
+  const id = normalizeString(poolId);
+  const ms = Math.round(Number(latencyMs));
+  if (!id || !Number.isFinite(ms) || ms < 0) return;
+  const store = getRoutingLatencyStore();
+  if (store.size >= LIVE_LATENCY_MAX_ENTRIES && !store.has(id)) {
+    store.delete(store.keys().next().value);
+  }
+  store.delete(id);
+  store.set(id, { ms, at: new Date().toISOString() });
+}
+
+function recordPoolExhausted(scopeHostKey, meta, ttlMs = POOL_EXHAUSTED_TTL_MS) {
+  if (!scopeHostKey) return;
+  const now = Date.now();
+  if (poolLastExhausted.size >= POOL_EXHAUSTED_MAX_ENTRIES && !poolLastExhausted.has(scopeHostKey)) {
+    for (const [k, v] of poolLastExhausted) {
+      if (!v || v.expiresAt <= now) poolLastExhausted.delete(k);
+    }
+    if (poolLastExhausted.size >= POOL_EXHAUSTED_MAX_ENTRIES) {
+      poolLastExhausted.delete(poolLastExhausted.keys().next().value);
+    }
+  }
+  poolLastExhausted.delete(scopeHostKey);
+  poolLastExhausted.set(scopeHostKey, { at: now, expiresAt: now + Math.max(5_000, ttlMs), ...(meta || {}) });
+}
+
+function getPoolExhausted(scopeHostKey, now = Date.now()) {
+  if (!scopeHostKey) return null;
+  const entry = poolLastExhausted.get(scopeHostKey);
+  if (!entry) return null;
+  if (entry.expiresAt <= now) {
+    poolLastExhausted.delete(scopeHostKey);
+    return null;
+  }
+  return entry;
+}
 
 function proxyIdentityKey(proxyUrl) {
   const normalized = normalizeProxyUrl(proxyUrl) || normalizeString(proxyUrl);
@@ -144,7 +203,14 @@ function clearProxyCooldownForAllHosts(proxyUrl) {
   if (!id) return;
   const suffix = `\0${id}`;
   for (const key of proxyHostCooldowns.keys()) {
-    if (key.endsWith(suffix)) proxyHostCooldowns.delete(key);
+    if (key.endsWith(suffix)) {
+      proxyHostCooldowns.delete(key);
+    }
+  }
+  for (const [pKey, entry] of poolLastExhausted.entries()) {
+    if (entry?.proxyKeys?.has(id)) {
+      poolLastExhausted.delete(pKey);
+    }
   }
 }
 
@@ -184,6 +250,14 @@ export function recordLiveProxyLatency(poolId, latencyMs, source = "live") {
 
 export function resetProxyHostCooldownsForTests() {
   proxyHostCooldowns.clear();
+  inFlightPoolProbes.clear();
+  poolLastExhausted.clear();
+  if (globalThis.__trouterProxyLatency instanceof Map) {
+    globalThis.__trouterProxyLatency.clear();
+  }
+  if (globalThis.__trouterProxyRoutingLatency instanceof Map) {
+    globalThis.__trouterProxyRoutingLatency.clear();
+  }
 }
 
 export function resetDirectDispatchersForTests() {
@@ -781,11 +855,11 @@ function requestBodyStreams(body) {
   return false;
 }
 
-async function markProxyFirstTokenFailure(poolId, timeoutMs) {
+async function markProxyFirstTokenFailure(poolId, timeoutMs, opts = {}) {
   if (!poolId) return;
   try {
     const m = await import(/* webpackIgnore: true */ "../../src/lib/network/connectionProxy.js");
-    await m.markProxyPoolFirstTokenTimeout?.(poolId, timeoutMs);
+    await m.markProxyPoolFirstTokenTimeout?.(poolId, timeoutMs, opts);
   } catch { /* fail-open: bookkeeping must not break the request */ }
 }
 
@@ -916,38 +990,115 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
   // relative order, so the operator's "rotating first" rule survives.
   const targetHost = safeTargetHost(targetUrl);
   const cooldownScope = normalizeCooldownScope(proxyOptions, options);
+  const scopeHostKey = targetHost ? `${cooldownScope}\0${targetHost}` : "";
+  const rotateStrategy = normalizeString(proxyOptions?.rotateStrategy);
+  const isRotationStrategy = rotateStrategy === "round-robin" || rotateStrategy === "random";
+  const latencyAware = proxyOptions?.latencyAware === true
+    || (proxyOptions?.latencyAware !== false && !isRotationStrategy);
   let candidateList = buildProxyCandidateList(proxyOptions, proxyUrl);
+  const poolSetKey = candidateSetKey(candidateList);
+  const poolProbeKey = scopeHostKey && poolSetKey ? `${scopeHostKey}\0${poolSetKey}` : scopeHostKey;
   let allCoolingDown = false;
+  const unhealthyCandidates = new WeakSet();
   if (candidateList.length > 1) {
     const now = Date.now();
+    const latencyStore = latencyAware ? getRoutingLatencyStore() : null;
     const withMeta = candidateList.map((c, idx) => {
       const pUrl = c.proxyUrl || c.vercelRelayUrl;
+      const poolId = normalizeString(c.id) || normalizeString(c.proxyPool?.id);
+      const liveEntry = poolId && latencyStore ? latencyStore.get(poolId) : null;
+      const liveLatency = Number.isFinite(liveEntry?.ms) && liveEntry.ms >= 0 ? liveEntry.ms : null;
+      const liveAt = liveEntry?.at ? Date.parse(liveEntry.at) : NaN;
+      const rawDeclared = latencyAware ? (c.lastLatencyMs ?? c.proxyPool?.lastLatencyMs) : undefined;
+      const declaredLatencyRaw = rawDeclared === null || rawDeclared === undefined || rawDeclared === "" ? NaN : Number(rawDeclared);
+      const declaredLatency = Number.isFinite(declaredLatencyRaw) && declaredLatencyRaw >= 0 ? declaredLatencyRaw : null;
+      const dbAtRaw = c.lastLatencyAt ?? c.proxyPool?.lastLatencyAt ?? c.lastTestedAt ?? c.proxyPool?.lastTestedAt;
+      const dbAt = dbAtRaw ? Date.parse(dbAtRaw) : NaN;
+      let latencyMs = null;
+      if (liveLatency !== null && declaredLatency !== null) {
+        if (Number.isFinite(liveAt) && Number.isFinite(dbAt)) {
+          latencyMs = liveAt >= dbAt ? liveLatency : declaredLatency;
+        } else {
+          latencyMs = liveLatency;
+        }
+      } else if (liveLatency !== null) {
+        latencyMs = liveLatency;
+      } else if (declaredLatency !== null) {
+        latencyMs = declaredLatency;
+      }
       return {
         c,
         idx,
         bad: isProxyBadOrRefreshing(pUrl),
         coolExp: getProxyHostCooldownExpiry(targetHost, pUrl, now, cooldownScope),
+        rotating: isRotatingCandidate(c),
+        latencyMs,
       };
     });
+    const preserveRotatingFirst = proxyOptions?.proxySource === "both";
     withMeta.sort((a, b) => {
       const aCool = a.coolExp > 0;
       const bCool = b.coolExp > 0;
       if (a.bad !== b.bad) return a.bad ? 1 : -1;
       if (aCool !== bCool) return aCool ? 1 : -1;
       if (aCool && bCool && a.coolExp !== b.coolExp) return a.coolExp - b.coolExp;
+      if (preserveRotatingFirst && a.rotating !== b.rotating) {
+        return a.rotating ? -1 : 1;
+      }
+      if (latencyAware) {
+        // Coarse 250ms buckets keep ordering strictly transitive, prevent jitter
+        // (0ms vs 1ms) from scrambling stable pools, and keep unmeasured proxies
+        // in bucket 0 so a brand-new or skipped proxy is never starved.
+        const aBucket = a.latencyMs !== null ? Math.floor(a.latencyMs / 250) : 0;
+        const bBucket = b.latencyMs !== null ? Math.floor(b.latencyMs / 250) : 0;
+        if (aBucket !== bBucket) return aBucket - bBucket;
+      }
       return a.idx - b.idx;
     });
     allCoolingDown = withMeta.every((m) => m.coolExp > 0);
+    for (const m of withMeta) {
+      if (m.bad || m.coolExp > 0) unhealthyCandidates.add(m.c);
+    }
     candidateList = withMeta.map((m) => m.c);
-    // When every proxy in the pool is already in active cooldown for this host,
-    // probe only the soonest-expiring candidates instead of burning the whole
-    // connect budget walking every rate-limited proxy on each request.
-    if (allCoolingDown && candidateList.length > ALL_COOLED_DOWN_PROBE_LIMIT) {
+  }
+
+  // Single-flight probe gate: when every proxy is cooling down or the pool
+  // was just exhausted (cooldown just expired), allow only ONE request to
+  // probe up to ALL_COOLED_DOWN_PROBE_LIMIT candidates; concurrent callers
+  // fail-fast immediately so combo/model fallback never triggers a thundering herd.
+  const exhaustedEntry = poolProbeKey ? getPoolExhausted(poolProbeKey) : null;
+  const isPoolExhausted = poolProbeKey && (allCoolingDown || Boolean(exhaustedEntry));
+  const fullPoolProxyKeys = new Set(
+    candidateList.map((c) => proxyIdentityKey(c?.proxyUrl || c?.vercelRelayUrl || "")).filter(Boolean)
+  );
+  let acquiredSingleFlightProbe = false;
+  if (candidateList.length > 1 && isPoolExhausted) {
+    if (inFlightPoolProbes.has(poolProbeKey)) {
+      const prev = exhaustedEntry || {};
+      const reason = prev.uniformStatus
+        ? `HTTP ${prev.uniformStatus} (pool probe already in flight)`
+        : (prev.lastStatus ? `HTTP ${prev.lastStatus} (pool probe already in flight)` : "pool probe already in flight");
+      throw tagProxyFailure(
+        new Error(`[ProxyFetch] Skipping duplicate probe; another request is probing ${targetHost}: ${reason}`),
+        {
+          singleFlightSkipped: true,
+          candidateCount: 0,
+          reason,
+          lastStatus: prev.lastStatus ?? null,
+          uniformStatus: prev.uniformStatus ?? null,
+          ...(prev.retryAfter ? { retryAfter: prev.retryAfter } : {}),
+        },
+      );
+    }
+    inFlightPoolProbes.set(poolProbeKey, true);
+    acquiredSingleFlightProbe = true;
+    if (candidateList.length > ALL_COOLED_DOWN_PROBE_LIMIT) {
       candidateList = candidateList.slice(0, ALL_COOLED_DOWN_PROBE_LIMIT);
     }
   }
 
   if (candidateList.length > 0) {
+    try {
     // Which statuses mean "this exit is spent, move on". Operator-configurable
     // per provider; the default set is 429/403/502/503.
     const rotateStatuses = resolveProxyRotateStatuses(proxyOptions?.proxyRotateStatuses);
@@ -956,9 +1107,19 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     const firstTokenTimeoutMs = Number.isFinite(declaredFirstTokenMs) && declaredFirstTokenMs > 0
       ? declaredFirstTokenMs
       : 0;
+    const declaredHedgeDelayMs = Number(proxyOptions?.hedgeDelayMs ?? options?.hedgeDelayMs);
+    const hedgeDelayMs = Number.isFinite(declaredHedgeDelayMs) && declaredHedgeDelayMs > 0
+      ? declaredHedgeDelayMs
+      : 0;
 
     let lastError = null;
     let lastResponse = null;
+    let lastRetryAfter = null;
+    let hadTransportError = false;
+    let hitPhaseDeadline = false;
+    let hadNonLocalFailure = false;
+    let maxCooldownMs = 0;
+    const observedStatuses = [];
     // Only proxies that actually had a rotate link were asked to change their
     // exit IP, so only those have new state worth a second look. A static
     // proxy failed for its reason; retrying it unchanged would just burn the
@@ -978,6 +1139,31 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       : proxyOptions?.connectTimeoutMs;
     const phaseBudgetMs = Number.isFinite(declaredConnectMs) ? declaredConnectMs : FETCH_CONNECT_TIMEOUT_MS;
 
+    const executeCandidateFetch = (candidate, candidateOptions, curProxyUrl) => {
+      if (candidate.vercelRelayUrl) {
+        const parsed = new URL(targetUrl);
+        const baseHeaders = options.headers instanceof Headers
+          ? Object.fromEntries(options.headers.entries())
+          : { ...(options.headers || {}) };
+        const relayHeaders = {
+          ...baseHeaders,
+          "x-relay-target": `${parsed.protocol}//${parsed.host}`,
+          "x-relay-path": `${parsed.pathname}${parsed.search}`,
+        };
+        return resolveBaseFetch()(candidate.vercelRelayUrl, { ...candidateOptions, headers: relayHeaders, _inProxyAware: true });
+      }
+      if (adapterCapable) {
+        // Transport-owning adapter (wreq-js TLS impersonation): it must
+        // drive the proxy itself, so hand it THIS candidate's URL.
+        return options.directFetch(
+          url,
+          { ...candidateOptions, proxyUrl: curProxyUrl, ...(forceFreshSocket ? { forceFreshSocket: true } : {}) },
+          curProxyUrl
+        );
+      }
+      return fetchWithTlsFallback(url, candidateOptions, curProxyUrl, forceFreshSocket);
+    };
+
     const runPass = async (candidates, pass) => {
       const phaseDeadline = Date.now() + phaseBudgetMs;
       // First-token fallback only makes sense when there is another proxy to
@@ -994,7 +1180,10 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
         }
         // The whole phase budget is shared; once it is spent, stop instead of
         // aborting an untried candidate and wrongly marking it as failed.
-        if (Date.now() >= phaseDeadline) break;
+        if (Date.now() >= phaseDeadline) {
+          hitPhaseDeadline = true;
+          break;
+        }
         const candidate = candidates[i];
         const curProxyUrl = normalizeString(candidate.proxyUrl);
         const curRotateLink = candidate.rotateLink || candidate.proxyPool?.rotateLink || candidate.proxyPool?.rotateUrl || "";
@@ -1005,15 +1194,6 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
           continue;
         }
 
-        // Per-candidate controller: one abort cannot poison the rest of the
-        // pool, yet it stays chained to the caller's signal so a client abort
-        // or the outer connect timeout still cancels the whole phase.
-        const candidateCtrl = new AbortController();
-        const onOuterAbort = () => { try { candidateCtrl.abort(new Error("aborted")); } catch { /* already */ } };
-        if (options.signal) {
-          if (options.signal.aborted) { try { candidateCtrl.abort(new Error("aborted")); } catch { /* already */ } }
-          else { try { options.signal.addEventListener("abort", onOuterAbort, { once: true }); } catch { /* noop */ } }
-        }
         // Slice what is left across the candidates that remain: handing the
         // first one the whole budget starves the rest and makes rotation a
         // no-op again, which is the bug this phase budget exists to avoid.
@@ -1028,158 +1208,372 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
           : candidateBudgetMs;
         const firstTokenBoundIsBinding = firstTokenFallbackEnabled && requestStreams && firstTokenTimeoutMs <= candidateBudgetMs;
         const cutByPhaseDeadline = remaining < sliceMs && (!firstTokenFallbackEnabled || !requestStreams || remaining < firstTokenTimeoutMs);
-        let candidateTimedOut = false;
-        let candidateTimedOutByFirstToken = false;
-        const candidateTimer = setTimeout(() => {
-          candidateTimedOut = true;
-          candidateTimedOutByFirstToken = firstTokenBoundIsBinding;
-          try { candidateCtrl.abort(new Error("fetch connect timeout")); } catch { /* already */ }
-        }, Math.max(0, effectiveBudgetMs));
-        const candidateOptions = { ...options, signal: candidateCtrl.signal };
-        // keepAbort=true keeps the outer-signal listener alive for a response we
-        // are about to hand back: a client abort while the body is still
-        // streaming must still cancel the upstream request (undici aborts the
-        // body through this controller). Every other exit removes it so an
-        // abandoned candidate cannot leak a listener for the whole request.
-        const releaseCandidate = (keepAbort = false) => {
-          clearTimeout(candidateTimer);
-          if (!keepAbort) {
-            try { options.signal?.removeEventListener?.("abort", onOuterAbort); } catch { /* noop */ }
+
+        const makeCandidateAttempt = (
+          cand,
+          candIdx,
+          budgetOverrideMs = effectiveBudgetMs,
+          boundByFirstToken = firstTokenBoundIsBinding,
+          cutByDeadline = cutByPhaseDeadline,
+        ) => {
+          const ctrl = new AbortController();
+          const onOuterAbort = () => { try { ctrl.abort(new Error("aborted")); } catch { /* already */ } };
+          if (options.signal) {
+            if (options.signal.aborted) { try { ctrl.abort(new Error("aborted")); } catch { /* already */ } }
+            else { try { options.signal.addEventListener("abort", onOuterAbort, { once: true }); } catch { /* noop */ } }
           }
+          let timedOut = false;
+          let timedOutByFirstToken = false;
+          const clampedBudgetMs = Math.max(0, Number(budgetOverrideMs) || 0);
+          const timer = setTimeout(() => {
+            timedOut = true;
+            timedOutByFirstToken = boundByFirstToken;
+            try { ctrl.abort(new Error("fetch connect timeout")); } catch { /* already */ }
+          }, clampedBudgetMs);
+          const release = (keepAbort = false) => {
+            clearTimeout(timer);
+            if (!keepAbort) {
+              try { options.signal?.removeEventListener?.("abort", onOuterAbort); } catch { /* noop */ }
+            }
+          };
+          return {
+            cand,
+            candIdx,
+            proxyUrl: normalizeString(cand.proxyUrl),
+            rotateLink: cand.rotateLink || cand.proxyPool?.rotateLink || cand.proxyPool?.rotateUrl || "",
+            startedAt: Date.now(),
+            ctrl,
+            release,
+            cutByPhaseDeadline: cutByDeadline,
+            get timedOut() { return timedOut; },
+            get timedOutByFirstToken() { return timedOutByFirstToken; },
+          };
         };
 
-        const rememberRotated = () => {
+        const rememberRotated = (cand = candidate) => {
           if (pass !== 0) return;
-          if (!isRotatingCandidate(candidate)) return;
-          if (rotatedCandidates.some((c) => (c.id && c.id === candidate.id) || c.proxyUrl === candidate.proxyUrl)) return;
-          rotatedCandidates.push(candidate);
+          if (!isRotatingCandidate(cand)) return;
+          if (rotatedCandidates.some((c) => (c.id && c.id === cand.id) || c.proxyUrl === cand.proxyUrl)) return;
+          rotatedCandidates.push(cand);
         };
 
-        try {
-          let res;
-          if (candidate.vercelRelayUrl) {
-            const parsed = new URL(targetUrl);
-            const baseHeaders = options.headers instanceof Headers
-              ? Object.fromEntries(options.headers.entries())
-              : { ...(options.headers || {}) };
-            const relayHeaders = {
-              ...baseHeaders,
-              "x-relay-target": `${parsed.protocol}//${parsed.host}`,
-              "x-relay-path": `${parsed.pathname}${parsed.search}`,
-            };
-            res = await resolveBaseFetch()(candidate.vercelRelayUrl, { ...candidateOptions, headers: relayHeaders, _inProxyAware: true });
-          } else if (adapterCapable) {
-            // Transport-owning adapter (wreq-js TLS impersonation): it must
-            // drive the proxy itself, so hand it THIS candidate's URL.
-            res = await options.directFetch(
-              url,
-              { ...candidateOptions, proxyUrl: curProxyUrl, ...(forceFreshSocket ? { forceFreshSocket: true } : {}) },
-              curProxyUrl
-            );
-          } else {
-            res = await fetchWithTlsFallback(url, candidateOptions, curProxyUrl, forceFreshSocket);
+        const handleRotateStatus = (att, res) => {
+          hadNonLocalFailure = true;
+          observedStatuses.push(res.status);
+          const ra = res?.headers?.get?.("retry-after");
+          if (ra) lastRetryAfter = ra;
+          if (!att.rotateLink) {
+            const cdMs = resolveCooldownMsForStatus(res);
+            if (cdMs > maxCooldownMs) maxCooldownMs = cdMs;
+            markProxyHostCooldown(targetHost, att.proxyUrl || att.cand.vercelRelayUrl, cdMs, cooldownScope);
           }
-          releaseCandidate(true);
-
-          const attemptLatencyMs = Date.now() - attemptStartedAt;
-          const candidatePoolId = normalizeString(candidate.id) || normalizeString(candidate.proxyPool?.id);
-          if (candidatePoolId) recordLiveProxyLatency(candidatePoolId, attemptLatencyMs, "live");
-          // A status in the rotate list means the exit is spent, not that the
-          // request was malformed: rotate that proxy's IP and try the next one.
-          if (res && rotateStatuses.includes(res.status)) {
-            if (!curRotateLink) {
-              markProxyHostCooldown(targetHost, curProxyUrl || candidate.vercelRelayUrl, resolveCooldownMsForStatus(res), cooldownScope);
-            }
-            if (curRotateLink) {
-              triggerBackgroundRotate(curRotateLink, curProxyUrl, candidate.proxyPool || candidate);
-            }
-            rememberRotated();
-            lastResponse = res;
-            // This response is abandoned, not returned: cancel its body and
-            // detach the outer abort chain before moving to the next proxy.
-            try { candidateCtrl.abort(); } catch { /* already */ }
-            releaseCandidate();
-            const nextIdx = i + 2;
-            console.warn(`[ProxyFetch] Proxy HTTP ${res.status} on ${curProxyUrl}${curRotateLink ? " (rotate triggered)" : ""}, ${nextIdx <= candidates.length ? `moving to next candidate proxy (${nextIdx}/${candidates.length})` : `no candidate left in pass ${pass + 1}`}`);
-            continue;
+          if (att.rotateLink) {
+            triggerBackgroundRotate(att.rotateLink, att.proxyUrl, att.cand.proxyPool || att.cand);
           }
+          rememberRotated(att.cand);
+          lastResponse = res;
+          try { att.ctrl.abort(); } catch { /* already */ }
+          att.release();
+          const nextIdx = att.candIdx + 2;
+          console.warn(`[ProxyFetch] Proxy HTTP ${res.status} on ${att.proxyUrl}${att.rotateLink ? " (rotate triggered)" : ""}, ${nextIdx <= candidates.length ? `moving to next candidate proxy (${nextIdx}/${candidates.length})` : `no candidate left in pass ${pass + 1}`}`);
+        };
 
-          // Fallback strategy only: wait for real output (not SSE metadata or
-          // heartbeats) within the provider's budget. An expired candidate is
-          // discarded before anything reaches the client, so the next proxy
-          // can take over the same request.
+        const handleAttemptError = async (att, proxyError) => {
+          att.release();
+          if (options.signal?.aborted) throw proxyError;
+          hadTransportError = true;
+          lastError = proxyError;
+          const isSharedBudgetExpiry = (
+            (proxyError?.ttftRungExhausted === true && proxyError?.proxyFirstTokenTimeout !== true) ||
+            (att.timedOut && att.cutByPhaseDeadline)
+          );
+          const isLocalDepError = proxyError?.name === "OpencodeTlsUnavailableError";
+          if (!isSharedBudgetExpiry && !isLocalDepError) {
+            hadNonLocalFailure = true;
+          }
+          const candidatePoolId = normalizeString(att.cand.id) || normalizeString(att.cand.proxyPool?.id);
+          if (candidatePoolId && !isSharedBudgetExpiry && !isLocalDepError) {
+            recordLiveProxyLatency(candidatePoolId, Date.now() - att.startedAt, "live");
+          }
+          if (!att.rotateLink && !isSharedBudgetExpiry && !isLocalDepError) {
+            if (PROXY_HOST_COOLDOWN_ERROR_MS > maxCooldownMs) maxCooldownMs = PROXY_HOST_COOLDOWN_ERROR_MS;
+            markProxyHostCooldown(targetHost, att.proxyUrl || att.cand.vercelRelayUrl, PROXY_HOST_COOLDOWN_ERROR_MS, cooldownScope);
+          }
+          const isFirstTokenTimeout = firstTokenFallbackEnabled && (
+            proxyError?.proxyFirstTokenTimeout === true ||
+            (att.timedOut && att.timedOutByFirstToken)
+          );
+          if (isFirstTokenTimeout) {
+            const poolId = normalizeString(att.cand.id) || normalizeString(att.cand.proxyPool?.id);
+            const phase = proxyError?.proxyFirstTokenTimeout === true ? "ttft" : "connect";
+            if (phase === "ttft" && att.rotateLink) {
+              // Rotating proxies are not persisted as testStatus="error" on
+              // post-headers TTFT stall, so still demote them short-term in
+              // memory for this host/scope and rotate in background.
+              markProxyHostCooldown(targetHost, att.proxyUrl || att.cand.vercelRelayUrl, PROXY_HOST_COOLDOWN_DEFAULT_MS, cooldownScope);
+              triggerBackgroundRotate(att.rotateLink, att.proxyUrl, att.cand.proxyPool || att.cand);
+              rememberRotated(att.cand);
+            }
+            console.warn(`[ProxyFetch] Proxy first-token timeout on ${att.proxyUrl} (${firstTokenTimeoutMs}ms, phase=${phase}); moving to next candidate proxy`);
+            await markProxyFirstTokenFailure(poolId, firstTokenTimeoutMs, { phase });
+            return;
+          }
+          if (att.rotateLink) {
+            triggerBackgroundRotate(att.rotateLink, att.proxyUrl, att.cand.proxyPool || att.cand);
+          }
+          rememberRotated(att.cand);
+          if (att.candIdx + 1 < candidates.length && Date.now() < phaseDeadline) {
+            const nextCandidate = candidates[att.candIdx + 1];
+            const nextProxyUrl = nextCandidate.proxyUrl || nextCandidate.vercelRelayUrl;
+            console.warn(`[ProxyFetch] Proxy failed (${proxyError.message}) on ${att.proxyUrl}, falling back to next active proxy ${nextProxyUrl} (${att.candIdx + 2}/${candidates.length})`);
+          }
+        };
+
+        const finalizeWinner = async (att, res, headerLatencyMs = null) => {
           const isOkResponse = res && (res.ok ?? (res.status >= 200 && res.status < 300));
           const contentType = (res?.headers?.get?.("content-type") || "").toLowerCase();
           const responseStreams = contentType.includes("text/event-stream") || contentType.includes("application/x-ndjson");
           if (firstTokenFallbackEnabled && isOkResponse && (requestStreams || responseStreams)) {
-            const firstTokenRemaining = firstTokenTimeoutMs - (Date.now() - attemptStartedAt);
+            const firstTokenRemaining = firstTokenTimeoutMs - (Date.now() - att.startedAt);
             const phaseRemaining = phaseDeadline - Date.now();
             const remainingBudget = Math.min(firstTokenRemaining, phaseRemaining);
             const gateBoundByFirstToken = firstTokenRemaining <= phaseRemaining;
             try {
               res = await gateFirstToken(res, remainingBudget, {
                 provider: providerId || "proxy",
-                rung: i + 1,
+                rung: att.candIdx + 1,
                 totalRungs: candidates.length,
               });
             } catch (gateError) {
               if (gateError?.ttftRungExhausted && gateBoundByFirstToken) {
-                try { candidateCtrl.abort(gateError); } catch { /* already */ }
+                try { att.ctrl.abort(gateError); } catch { /* already */ }
                 gateError.proxyFirstTokenTimeout = true;
               }
               throw gateError;
             }
           }
-
-          clearProxyHostCooldown(targetHost, curProxyUrl || candidate.vercelRelayUrl, cooldownScope);
+          clearProxyHostCooldown(targetHost, att.proxyUrl || att.cand.vercelRelayUrl, cooldownScope);
+          if (poolProbeKey) poolLastExhausted.delete(poolProbeKey);
+          if (headerLatencyMs !== null && isOkResponse && (requestStreams || responseStreams)) {
+            const winnerPoolId = normalizeString(att.cand.id) || normalizeString(att.cand.proxyPool?.id);
+            if (winnerPoolId) recordRoutingProxyLatency(winnerPoolId, headerLatencyMs);
+          }
           const via = res?.headers?.get?.("x-9r-proxy-via");
-          dbg("PROXY", `PROXY ROUTING VERIFIED | ${safeTargetHost(targetUrl)} | transport=${adapterCapable && !candidate.vercelRelayUrl ? "adapter" : "undici"} | proxy=${via || safeProxyHost(curProxyUrl)} | status=${res?.status}`);
+          dbg("PROXY", `PROXY ROUTING VERIFIED | ${safeTargetHost(targetUrl)} | transport=${adapterCapable && !att.cand.vercelRelayUrl ? "adapter" : "undici"} | proxy=${via || safeProxyHost(att.proxyUrl)} | status=${res?.status}`);
           return {
-            res: tagProxyUsed(res, describeProxyCandidate(candidate, proxyOptions, {
-              attempts: i + 1,
+            res: tagProxyUsed(res, describeProxyCandidate(att.cand, proxyOptions, {
+              attempts: att.candIdx + 1,
               candidateCount: candidates.length,
               pass: pass + 1,
             })),
           };
-        } catch (proxyError) {
-          releaseCandidate();
-          if (options.signal?.aborted) throw proxyError;
-          lastError = proxyError;
-          const isSharedBudgetExpiry = (
-            (proxyError?.ttftRungExhausted === true && proxyError?.proxyFirstTokenTimeout !== true) ||
-            (candidateTimedOut && cutByPhaseDeadline)
-          );
-          const isLocalDepError = proxyError?.name === "OpencodeTlsUnavailableError";
-          const candidatePoolId = normalizeString(candidate.id) || normalizeString(candidate.proxyPool?.id);
-          if (candidatePoolId && !isSharedBudgetExpiry && !isLocalDepError) {
-            recordLiveProxyLatency(candidatePoolId, Date.now() - attemptStartedAt, "live");
+        };
+
+        // Pre-header hedged request: when enabled and a healthy second candidate
+        // exists (not bypassed by noProxy), fire candidate i+1 if candidate i has
+        // not returned headers within hedgeDelayMs. First non-rotate response
+        // wins; the loser is aborted immediately before any body is consumed.
+        const nextCand = i + 1 < candidates.length ? candidates[i + 1] : null;
+        const canHedge = hedgeDelayMs > 0
+          && requestStreams
+          && !acquiredSingleFlightProbe
+          && nextCand
+          && !unhealthyCandidates.has(nextCand)
+          && !(nextCand.noProxy && shouldBypassByNoProxy(targetUrl, nextCand.noProxy))
+          && hedgeDelayMs < effectiveBudgetMs
+          && !options.signal?.aborted;
+
+        if (canHedge) {
+          const primaryAtt = makeCandidateAttempt(candidate, i);
+          const startLeg = (att) => executeCandidateFetch(att.cand, { ...options, signal: att.ctrl.signal }, att.proxyUrl)
+            .then((res) => {
+              att.release(true);
+              const headerLatencyMs = Date.now() - att.startedAt;
+              const poolId = normalizeString(att.cand.id) || normalizeString(att.cand.proxyPool?.id);
+              if (poolId && !att.ctrl.signal.aborted) {
+                recordLiveProxyLatency(poolId, headerLatencyMs, "live");
+              }
+              return { ok: true, att, res, headerLatencyMs };
+            })
+            .catch((error) => {
+              att.release();
+              return { ok: false, att, error };
+            });
+
+          const primaryPromise = startLeg(primaryAtt);
+          let hedgeTimer = null;
+          let hedgeLaunched = false;
+          let hedgeAtt = null;
+          let hedgePromise = null;
+
+          const firstEvent = await new Promise((resolve) => {
+            primaryPromise.then((settled) => {
+              if (hedgeTimer) { clearTimeout(hedgeTimer); hedgeTimer = null; }
+              resolve({ type: "primary", settled });
+            });
+            hedgeTimer = setTimeout(() => {
+              hedgeTimer = null;
+              resolve({ type: "hedge" });
+            }, hedgeDelayMs);
+          });
+
+          if (firstEvent.type === "primary") {
+            const s = firstEvent.settled;
+            if (s.ok) {
+              if (s.res && rotateStatuses.includes(s.res.status)) {
+                handleRotateStatus(s.att, s.res);
+                continue;
+              }
+              try {
+                return await finalizeWinner(s.att, s.res, s.headerLatencyMs);
+              } catch (gateErr) {
+                await handleAttemptError(s.att, gateErr);
+                continue;
+              }
+            } else {
+              await handleAttemptError(s.att, s.error);
+              continue;
+            }
           }
-          if (!curRotateLink && !isSharedBudgetExpiry && !isLocalDepError) {
-            markProxyHostCooldown(targetHost, curProxyUrl || candidate.vercelRelayUrl, PROXY_HOST_COOLDOWN_ERROR_MS, cooldownScope);
+
+          if (!options.signal?.aborted) {
+            const hedgeRemaining = phaseDeadline - Date.now();
+            if (hedgeRemaining > 0) {
+              hedgeLaunched = true;
+              const hedgeBudgetMs = Math.max(0, Math.min(effectiveBudgetMs, hedgeRemaining));
+              const hedgeBoundByFirstToken = firstTokenFallbackEnabled && requestStreams && firstTokenTimeoutMs <= hedgeRemaining && firstTokenTimeoutMs <= effectiveBudgetMs;
+              const hedgeCutByDeadline = hedgeRemaining < effectiveBudgetMs && !hedgeBoundByFirstToken;
+              hedgeAtt = makeCandidateAttempt(nextCand, i + 1, hedgeBudgetMs, hedgeBoundByFirstToken, hedgeCutByDeadline);
+              hedgePromise = startLeg(hedgeAtt);
+              i += 1; // Both i and i+1 are now in flight in this iteration.
+            } else {
+              // Event loop delayed past phaseDeadline; wait for primary only.
+              const s = await primaryPromise;
+              if (s.ok) {
+                if (s.res && rotateStatuses.includes(s.res.status)) {
+                  handleRotateStatus(s.att, s.res);
+                  continue;
+                }
+                try {
+                  return await finalizeWinner(s.att, s.res, s.headerLatencyMs);
+                } catch (gateErr) {
+                  await handleAttemptError(s.att, gateErr);
+                  continue;
+                }
+              }
+              await handleAttemptError(s.att, s.error);
+              continue;
+            }
+          } else {
+            try { primaryAtt.ctrl.abort(new Error("aborted")); } catch { /* already */ }
+            primaryAtt.release();
+            throw options.signal.reason instanceof Error
+              ? options.signal.reason
+              : Object.assign(new Error("aborted"), { name: "AbortError" });
           }
-          const isFirstTokenTimeout = firstTokenFallbackEnabled && (
-            proxyError?.proxyFirstTokenTimeout === true ||
-            (candidateTimedOut && candidateTimedOutByFirstToken)
-          );
-          if (isFirstTokenTimeout) {
-            // Mark the slow/failed exit and skip it on later requests until
-            // the 300s recovery job (or a manual test) proves it healthy.
-            // Do not rotate/retry it within this request.
-            const poolId = normalizeString(candidate.id) || normalizeString(candidate.proxyPool?.id);
-            console.warn(`[ProxyFetch] Proxy first-token timeout on ${curProxyUrl} (${firstTokenTimeoutMs}ms); marking error and moving to next candidate proxy`);
-            await markProxyFirstTokenFailure(poolId, firstTokenTimeoutMs);
+
+          if (hedgeLaunched) {
+            const remainingLegs = [primaryPromise, hedgePromise];
+            const legResults = new Map();
+            let winner = null;
+            const pending = new Set(remainingLegs);
+            while (pending.size > 0 && !winner) {
+              const settled = await Promise.race(
+                Array.from(pending).map((p) => p.then((val) => ({ p, val })))
+              );
+              pending.delete(settled.p);
+              legResults.set(settled.val.att, settled.val);
+              if (settled.val.ok && !(settled.val.res && rotateStatuses.includes(settled.val.res.status))) {
+                winner = settled.val;
+                // Abort the losing in-flight leg immediately.
+                const loserAtt = settled.val.att === primaryAtt ? hedgeAtt : primaryAtt;
+                try { loserAtt.ctrl.abort(new Error("hedged winner")); } catch { /* already */ }
+                loserAtt.release();
+                // Swallow late loser resolution/rejection and cancel any body stream that resolved right before abort.
+                for (const p of pending) {
+                  p.then((v) => { if (v?.ok) v.res?.body?.cancel?.().catch?.(() => {}); }).catch(() => {});
+                }
+                break;
+              }
+            }
+            if (winner) {
+              const handledLegs = new Set();
+              const processNonWinners = async () => {
+                for (const [att, val] of legResults.entries()) {
+                  if (att === winner.att || handledLegs.has(att)) continue;
+                  handledLegs.add(att);
+                  if (val.ok && val.res && rotateStatuses.includes(val.res.status)) {
+                    handleRotateStatus(att, val.res);
+                  } else if (!val.ok) {
+                    await handleAttemptError(att, val.error);
+                  }
+                }
+              };
+              await processNonWinners();
+              try {
+                return await finalizeWinner(winner.att, winner.res, winner.headerLatencyMs);
+              } catch (gateErr) {
+                await processNonWinners();
+                await handleAttemptError(winner.att, gateErr);
+                // If the losing leg (either primaryAtt or hedgeAtt) was only aborted
+                // because the winner returned headers first, run one non-hedged
+                // fallback attempt for it instead of dropping a healthy candidate.
+                const loserAtt = winner.att === primaryAtt ? hedgeAtt : primaryAtt;
+                if (!legResults.has(loserAtt) && !options.signal?.aborted && Date.now() < phaseDeadline) {
+                  const retryRemaining = phaseDeadline - Date.now();
+                  const retryBudgetMs = Math.max(0, Math.min(effectiveBudgetMs, retryRemaining));
+                  const retryBoundByFirstToken = firstTokenFallbackEnabled && requestStreams && firstTokenTimeoutMs <= retryRemaining && firstTokenTimeoutMs <= effectiveBudgetMs;
+                  const retryCutByDeadline = retryRemaining < effectiveBudgetMs && !retryBoundByFirstToken;
+                  const retryAtt = makeCandidateAttempt(loserAtt.cand, loserAtt.candIdx, retryBudgetMs, retryBoundByFirstToken, retryCutByDeadline);
+                  try {
+                    const retryRes = await executeCandidateFetch(loserAtt.cand, { ...options, signal: retryAtt.ctrl.signal }, retryAtt.proxyUrl);
+                    retryAtt.release(true);
+                    const retryLatencyMs = Date.now() - retryAtt.startedAt;
+                    const retryPoolId = normalizeString(loserAtt.cand.id) || normalizeString(loserAtt.cand.proxyPool?.id);
+                    if (retryPoolId) recordLiveProxyLatency(retryPoolId, retryLatencyMs, "live");
+                    if (retryRes && rotateStatuses.includes(retryRes.status)) {
+                      handleRotateStatus(retryAtt, retryRes);
+                    } else {
+                      return await finalizeWinner(retryAtt, retryRes, retryLatencyMs);
+                    }
+                  } catch (retryErr) {
+                    await handleAttemptError(retryAtt, retryErr);
+                  }
+                } else if (!legResults.has(loserAtt) && !options.signal?.aborted) {
+                  hitPhaseDeadline = true;
+                }
+                continue;
+              }
+            }
+            // Both legs failed or returned rotate statuses; record both and continue.
+            for (const val of legResults.values()) {
+              if (val.ok && val.res && rotateStatuses.includes(val.res.status)) {
+                handleRotateStatus(val.att, val.res);
+              } else if (!val.ok) {
+                await handleAttemptError(val.att, val.error);
+              }
+            }
             continue;
           }
-          if (curRotateLink) {
-            triggerBackgroundRotate(curRotateLink, curProxyUrl, candidate.proxyPool || candidate);
-          }
-          rememberRotated();
+        }
 
-          if (i + 1 < candidates.length && Date.now() < phaseDeadline) {
-            const nextCandidate = candidates[i + 1];
-            const nextProxyUrl = nextCandidate.proxyUrl || nextCandidate.vercelRelayUrl;
-            console.warn(`[ProxyFetch] Proxy failed (${proxyError.message}) on ${curProxyUrl}, falling back to next active proxy ${nextProxyUrl} (${i + 2}/${candidates.length})`);
+        const primaryAtt = makeCandidateAttempt(candidate, i);
+        try {
+          const res = await executeCandidateFetch(candidate, { ...options, signal: primaryAtt.ctrl.signal }, curProxyUrl);
+          primaryAtt.release(true);
+
+          const attemptLatencyMs = Date.now() - attemptStartedAt;
+          const candidatePoolId = normalizeString(candidate.id) || normalizeString(candidate.proxyPool?.id);
+          if (candidatePoolId) {
+            recordLiveProxyLatency(candidatePoolId, attemptLatencyMs, "live");
           }
+          if (res && rotateStatuses.includes(res.status)) {
+            handleRotateStatus(primaryAtt, res);
+            continue;
+          }
+          return await finalizeWinner(primaryAtt, res, attemptLatencyMs);
+        } catch (proxyError) {
+          await handleAttemptError(primaryAtt, proxyError);
           continue;
         }
       }
@@ -1207,17 +1601,47 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       }
     }
 
+    const lastStatus = lastResponse?.status ?? null;
+    const uniformStatus = !hadTransportError
+      && observedStatuses.length > 0
+      && observedStatuses.every((s) => s === observedStatuses[0])
+      ? observedStatuses[0]
+      : null;
+    if (poolProbeKey && rotatedCandidates.length === 0 && !hitPhaseDeadline && hadNonLocalFailure) {
+      const mergedProxyKeys = exhaustedEntry?.proxyKeys?.size
+        ? exhaustedEntry.proxyKeys
+        : fullPoolProxyKeys;
+      const ttlMs = acquiredSingleFlightProbe
+        ? Math.min(15_000, maxCooldownMs > 0 ? maxCooldownMs : 15_000)
+        : (maxCooldownMs > 0 ? maxCooldownMs + 10_000 : POOL_EXHAUSTED_TTL_MS);
+      recordPoolExhausted(
+        poolProbeKey,
+        {
+          lastStatus: lastStatus ?? exhaustedEntry?.lastStatus ?? null,
+          uniformStatus: uniformStatus ?? (acquiredSingleFlightProbe ? (exhaustedEntry?.uniformStatus ?? null) : null),
+          retryAfter: lastRetryAfter ?? exhaustedEntry?.retryAfter ?? null,
+          proxyKeys: mergedProxyKeys,
+        },
+        ttlMs,
+      );
+    }
+    const statusMeta = {
+      lastStatus,
+      uniformStatus,
+      ...(lastRetryAfter ? { retryAfter: lastRetryAfter } : {}),
+    };
+
     // All candidate proxies in the pool were attempted and failed
     if (proxyOptions?.strictProxy === true) {
       throw tagProxyFailure(
         new Error(`[ProxyFetch] All ${candidateList.length} proxies failed (strictProxy=true): ${lastError?.message || `HTTP ${lastResponse?.status}`}`),
-        { strictProxy: true, candidateCount: candidateList.length, reason: lastError?.message || (lastResponse?.status ? `HTTP ${lastResponse.status}` : "all proxies failed") },
+        { strictProxy: true, candidateCount: candidateList.length, reason: lastError?.message || (lastResponse?.status ? `HTTP ${lastResponse.status}` : "all proxies failed"), ...statusMeta },
       );
     }
     if (isProxyActive && proxyOptions?.directActive === false) {
       throw tagProxyFailure(
         new Error(`[ProxyFetch] All ${candidateList.length} configured proxies failed; this provider never falls back to direct. Refusing direct fallback to prevent IP leak: ${lastError?.message || `HTTP ${lastResponse?.status}`}`),
-        { directDisabled: true, candidateCount: candidateList.length, reason: lastError?.message || (lastResponse?.status ? `HTTP ${lastResponse.status}` : "all proxies failed") },
+        { directDisabled: true, candidateCount: candidateList.length, reason: lastError?.message || (lastResponse?.status ? `HTTP ${lastResponse.status}` : "all proxies failed"), ...statusMeta },
       );
     }
 
@@ -1232,7 +1656,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       const reason = lastError?.message || (lastResponse?.status ? `HTTP ${lastResponse.status}` : "all proxies failed");
       throw tagProxyFailure(
         new Error(`[ProxyFetch] All ${candidateList.length} configured proxies failed; this provider never falls back to a direct connection: ${reason}`),
-        { candidateCount: candidateList.length, reason },
+        { candidateCount: candidateList.length, reason, ...statusMeta },
       );
     }
     console.warn(`[ProxyFetch] All ${candidateList.length} environment proxies failed, falling back to direct: ${lastError?.message || `HTTP ${lastResponse?.status}`}`);
@@ -1246,6 +1670,11 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       candidateCount: candidateList.length,
       reason: lastError?.message || (lastResponse?.status ? `HTTP ${lastResponse.status}` : "all proxies failed"),
     });
+    } finally {
+      if (acquiredSingleFlightProbe && poolProbeKey) {
+        inFlightPoolProbes.delete(poolProbeKey);
+      }
+    }
   }
   // Strict mode means "never leave over the direct IP". Reaching here with a
   // proxy configured but unresolved is exactly that case — an inactive or

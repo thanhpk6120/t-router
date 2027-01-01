@@ -89,7 +89,7 @@ export function tagProxyFailure(error, info) {
 
 /**
  * @param {Error} error
- * @returns {{proxied: boolean, fallbackDirect?: boolean, strictProxy?: boolean, candidateCount?: number, reason?: string}|null}
+ * @returns {{proxied: boolean, fallbackDirect?: boolean, strictProxy?: boolean, candidateCount?: number, reason?: string, lastStatus?: number|null, uniformStatus?: number|null, retryAfter?: string|null, singleFlightSkipped?: boolean}|null}
  */
 export function getProxyFailureInfo(error) {
   if (!error || typeof error !== "object") return null;

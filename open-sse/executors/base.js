@@ -315,7 +315,7 @@ export class BaseExecutor {
         // is a generic AbortError instead of "fetch connect timeout".
         const isFetchConnectTimeout = connectCtrl.signal.aborted;
         const proxyFailure = getProxyFailureInfo(error);
-        const isProxyPoolExhausted = Number(proxyFailure?.candidateCount) > 0;
+        const isProxyPoolExhausted = Number(proxyFailure?.candidateCount) > 0 || proxyFailure?.singleFlightSkipped === true;
         if (!isFetchConnectTimeout && !isProxyPoolExhausted && await tryRetry(urlIndex, HTTP_STATUS.BAD_GATEWAY, `network "${error.message}"`)) {
           forceFreshSocketByUrl[urlIndex] = true;
           urlIndex--;

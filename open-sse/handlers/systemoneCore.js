@@ -4,6 +4,7 @@ import { PROVIDER_MEDIA } from "../providers/index.js";
 import { getModelMeta, getModelUpstreamId } from "../config/providerModels.js";
 import { generateSessionId } from "../executors/opencode-zen.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
+import { getProxyFailureInfo } from "../utils/proxyProvenance.js";
 import { buildCredentialProxyOptions, maskProxyUrl } from "../utils/proxyOptions.js";
 
 const OPENCODE_PROVIDERS = new Set(["opencode", "opencode-zen"]);
@@ -159,7 +160,18 @@ export async function handleSystemoneCore({
     if (healthCheck) return { success: false };
     const errMsg = formatProviderError(error, provider, model, HTTP_STATUS.BAD_GATEWAY);
     log?.debug?.("SYSTEMONE", `Fetch error: ${errMsg}`);
-    return createErrorResult(HTTP_STATUS.BAD_GATEWAY, errMsg);
+    const errResult = createErrorResult(HTTP_STATUS.BAD_GATEWAY, errMsg);
+    const proxyFailure = getProxyFailureInfo(error);
+    if (proxyFailure?.singleFlightSkipped) {
+      errResult.singleFlightSkipped = true;
+    } else if (Number.isInteger(proxyFailure?.uniformStatus)) {
+      // Do not propagate uniformStatus from singleFlightSkipped: it belongs to
+      // another in-flight request (possibly a different model on the same host).
+      errResult.upstreamStatus = proxyFailure.uniformStatus;
+      errResult.proxyExhausted = true;
+      if (proxyFailure.retryAfter) errResult.upstreamRetryAfter = proxyFailure.retryAfter;
+    }
+    return errResult;
   }
 
   if (healthCheck) return { success: providerResponse.ok, response: providerResponse };

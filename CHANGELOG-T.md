@@ -7,6 +7,13 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.6.5-pro.43-t.8 (2027-01-01)
+
+- **Single-flight / coalesced probe (`open-sse/utils/proxyFetch.js`, `open-sse/executors/base.js`, `src/sse/handlers/chat.js`, `src/sse/handlers/systemone.js`):** When an entire static proxy pool is cooling down or just expired, only 1 request probes up to 2 candidates while concurrent requests fail-fast immediately with `singleFlightSkipped: true` (skipping `BaseExecutor` `502` retries, releasing `least-busy` slots neutrally, and avoiding cross-model `modelCooldown` pollution on shared hosts). `poolLastExhausted` is keyed by `candidateSetKey`, retains `fullPoolProxyKeys` for `evictProxyDispatcher`, respects short `Retry-After` TTLs, and refreshes with a short `<= 15s` coalesce window on failed 2-proxy probes.
+- **Latency-aware proxy ordering (`proxyFetch.js`, `connectionProxy.js`, `auth.js`, `proxyOptions.js`):** Sorts healthy candidates in coarse transitive `250ms` buckets using a separate header-arrival routing latency store (`__trouterProxyRoutingLatency`, updated only after `gateFirstToken` succeeds) compared by timestamp against DB `lastLatencyAt` (null-safe). Forwards `proxySource`, `rotateStrategy`, `latencyAware`, and `hedgeDelayMs`; preserves `round-robin`/`random` primary picks and `rotating-first` when `proxySource === "both"`.
+- **Separated proxy vs upstream/model errors (`proxyFetch.js`, `proxyProvenance.js`, `chatCore.js`, `systemoneCore.js`, `connectionProxy.js`, `auth.js`):** Preserves `lastStatus`, `uniformStatus`, and `retryAfter` on `tagProxyFailure`; propagates `uniformStatus` (excluding `singleFlightSkipped`) with `proxyExhausted: true` so `recordModelCooldown` catches real `429` rates without tripping `>=500` circuit breakers or auto-quarantining healthy credentials on proxy-level `401`/`403`. Post-headers `phase: "ttft"` stalls no longer flip healthy pools to persistent DB `testStatus: "error"`.
+- **Opt-in pre-header hedged requests (`proxyFetch.js`):** Supports `hedgeDelayMs` for streaming requests across healthy non-probe candidates, clamping hedge timeout to `phaseDeadline`, cancelling losing response bodies, processing settled non-winners, and running a single non-hedged fallback for an unfailed aborted loser when the winner stalls TTFT.
+
 ## 0.6.5-pro.43-t.7 (2027-01-01)
 
 - Redesigned `/dashboard/proxy-pools` into a compact single-line table with zero horizontal or vertical scroll at `1366×768`: widened layout (`max-w-none`), `table-fixed` with `<colgroup>` sizing, single-row toolbar, default `pageSize = 10`, `compact` `Pagination` prop, uniform single-line rows, and color-coded status dot prioritizing `healthStatus === "failed"`.

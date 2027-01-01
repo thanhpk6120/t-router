@@ -539,7 +539,18 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
       log.errorLine(reqTag, "✗", `ERROR 502 · ${provider}/${model} · ${log.describeStatus?.(502) || "upstream error"} · ${log.fmtDuration?.(Date.now() - requestStartTime) || ""}${detail ? ` — ${detail}` : ""}`);
       if (error.stack) log?.debug?.("CHATCORE", error.stack);
     }
-    return createErrorResult(HTTP_STATUS.BAD_GATEWAY, errMsg);
+    const errResult = createErrorResult(HTTP_STATUS.BAD_GATEWAY, errMsg);
+    const proxyFailure = getProxyFailureInfo(error);
+    if (proxyFailure?.singleFlightSkipped) {
+      errResult.singleFlightSkipped = true;
+    } else if (Number.isInteger(proxyFailure?.uniformStatus)) {
+      // Do not propagate uniformStatus from singleFlightSkipped: it belongs to
+      // another in-flight request (possibly a different model on the same host).
+      errResult.upstreamStatus = proxyFailure.uniformStatus;
+      errResult.proxyExhausted = true;
+      if (proxyFailure.retryAfter) errResult.upstreamRetryAfter = proxyFailure.retryAfter;
+    }
+    return errResult;
   }
 
   // Handle 401/403 - try token refresh (skip for noAuth providers)

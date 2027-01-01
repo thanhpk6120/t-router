@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { proxyAwareFetch, evictProxyDispatcher, resetProxyHostCooldownsForTests } from "../../open-sse/utils/proxyFetch.js";
+import { proxyAwareFetch, evictProxyDispatcher, recordLiveProxyLatency, resetProxyHostCooldownsForTests } from "../../open-sse/utils/proxyFetch.js";
 import { resetOpencodeTlsSession, __test__ as tlsTest } from "../../open-sse/services/opencodeTlsClient.js";
-import { tagProxyFailure } from "../../open-sse/utils/proxyProvenance.js";
+import { tagProxyFailure, getProxyFailureInfo } from "../../open-sse/utils/proxyProvenance.js";
 import { clearBadRanges, setProxyRefreshing } from "../../open-sse/utils/proxyRotator.js";
 import { BaseExecutor } from "../../open-sse/executors/base.js";
 
@@ -404,5 +404,451 @@ describe("opencodeTlsClient session cache isolation and targeted eviction", () =
       { proxyIntended: true, directActive: false, candidateProxies: revCandidates, proxyRotateStatuses: [429], cooldownScope: "systemone" }
     );
     expect(revSysSeen).toEqual([revCandidates[1].proxyUrl]);
+  });
+});
+
+describe("proxyFetch t.8 goals (single-flight, latency ordering, uniformStatus, hedging)", () => {
+  it("coalesces concurrent probes on an exhausted pool so only 1 request probes 2 candidates", async () => {
+    const candidates = Array.from({ length: 5 }, (_, i) => ({
+      proxyUrl: `http://127.0.0.1:${49001 + i}`,
+      id: `sf${i + 1}`,
+      rotateLink: "",
+    }));
+    const failAll = Object.assign(async () => jsonRes(429, { error: "limit" }, { "retry-after": "15" }), { proxyCapable: true });
+
+    await expect(
+      proxyAwareFetch(
+        "https://sf.example.test/v1/chat/completions",
+        { method: "POST", body: "{}", directFetch: failAll },
+        { proxyIntended: true, directActive: false, candidateProxies: candidates, proxyRotateStatuses: [429] }
+      )
+    ).rejects.toThrow(/All 5 configured proxies failed/);
+
+    let probeCalls = 0;
+    let releaseProbe;
+    const probeGate = new Promise((resolve) => { releaseProbe = resolve; });
+    const slowProbe = Object.assign(async () => {
+      probeCalls += 1;
+      await probeGate;
+      return jsonRes(200);
+    }, { proxyCapable: true });
+
+    const reqs = Array.from({ length: 5 }, () =>
+      proxyAwareFetch(
+        "https://sf.example.test/v1/chat/completions",
+        { method: "POST", body: "{}", directFetch: slowProbe },
+        { proxyIntended: true, directActive: false, candidateProxies: candidates, proxyRotateStatuses: [429] }
+      ).then(
+        (value) => ({ status: "fulfilled", value }),
+        (reason) => ({ status: "rejected", reason }),
+      )
+    );
+
+    // Let the first request enter slowProbe.
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    releaseProbe();
+    const results = await Promise.all(reqs);
+
+    const fulfilled = results.filter((r) => r.status === "fulfilled");
+    const rejected = results.filter((r) => r.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(4);
+    expect(probeCalls).toBe(1);
+    for (const r of rejected) {
+      const info = getProxyFailureInfo(r.reason);
+      expect(info?.singleFlightSkipped).toBe(true);
+      expect(info?.uniformStatus).toBe(429);
+      expect(info?.lastStatus).toBe(429);
+      expect(info?.retryAfter).toBe("15");
+    }
+
+    // After recovery, the pool is unlocked and normal traffic succeeds immediately.
+    const okFetch = Object.assign(async () => jsonRes(200), { proxyCapable: true });
+    const after = await proxyAwareFetch(
+      "https://sf.example.test/v1/chat/completions",
+      { method: "POST", body: "{}", directFetch: okFetch },
+      { proxyIntended: true, directActive: false, candidateProxies: candidates, proxyRotateStatuses: [429] }
+    );
+    expect(after.status).toBe(200);
+  });
+
+  it("orders healthy static proxies by latency ascending while preserving rotating-first", async () => {
+    const candidates = [
+      { proxyUrl: "http://127.0.0.1:49101", id: "lat-slow", rotateLink: "", lastLatencyMs: 1800 },
+      { proxyUrl: "http://127.0.0.1:49102", id: "lat-fast", rotateLink: "", lastLatencyMs: 200 },
+      { proxyUrl: "http://127.0.0.1:49103", id: "lat-none", rotateLink: "" },
+    ];
+    const seen = [];
+    const okFetch = Object.assign(async (_url, _opts, proxyUrl) => {
+      seen.push(proxyUrl);
+      return jsonRes(200);
+    }, { proxyCapable: true });
+
+    await proxyAwareFetch(
+      "https://lat.example.test/v1/chat/completions",
+      { method: "POST", body: "{}", directFetch: okFetch },
+      { proxyIntended: true, directActive: false, candidateProxies: candidates, proxyRotateStatuses: [429] }
+    );
+    expect(seen).toEqual(["http://127.0.0.1:49102"]);
+
+    // rotating-first invariant when proxySource === "both"
+    const mixed = [
+      { proxyUrl: "http://127.0.0.1:49111", id: "rot-slow", rotateLink: "http://rot.invalid/2", lastLatencyMs: 2500 },
+      { proxyUrl: "http://127.0.0.1:49112", id: "st-fast", rotateLink: "", lastLatencyMs: 100 },
+    ];
+    const mixedSeen = [];
+    const mixedOk = Object.assign(async (_url, _opts, proxyUrl) => {
+      mixedSeen.push(proxyUrl);
+      return jsonRes(200);
+    }, { proxyCapable: true });
+
+    await proxyAwareFetch(
+      "https://lat-mixed.example.test/v1/chat/completions",
+      { method: "POST", body: "{}", directFetch: mixedOk },
+      { proxyIntended: true, directActive: false, proxySource: "both", candidateProxies: mixed, proxyRotateStatuses: [429] }
+    );
+    expect(mixedSeen).toEqual(["http://127.0.0.1:49111"]);
+  });
+
+  it("preserves lastStatus and uniformStatus on tagProxyFailure when all proxies return 429", async () => {
+    const candidates = [
+      { proxyUrl: "http://127.0.0.1:49201", id: "u1", rotateLink: "" },
+      { proxyUrl: "http://127.0.0.1:49202", id: "u2", rotateLink: "" },
+    ];
+    const fail429 = Object.assign(async () => jsonRes(429, { error: "rate_limit" }, { "retry-after": "20" }), { proxyCapable: true });
+
+    let caught = null;
+    try {
+      await proxyAwareFetch(
+        "https://uniform.example.test/v1/chat/completions",
+        { method: "POST", body: "{}", directFetch: fail429 },
+        { proxyIntended: true, directActive: false, candidateProxies: candidates, proxyRotateStatuses: [429] }
+      );
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeTruthy();
+    const info = getProxyFailureInfo(caught);
+    expect(info?.lastStatus).toBe(429);
+    expect(info?.uniformStatus).toBe(429);
+    expect(info?.retryAfter).toBe("20");
+  });
+
+  it("hedges pre-header request after hedgeDelayMs and aborts the slower primary leg", async () => {
+    const candidates = [
+      { proxyUrl: "http://127.0.0.1:49301", id: "h1", rotateLink: "" },
+      { proxyUrl: "http://127.0.0.1:49302", id: "h2", rotateLink: "" },
+    ];
+    let primaryAborted = false;
+    const hedgeFetch = Object.assign(async (_url, opts, proxyUrl) => {
+      if (proxyUrl === candidates[0].proxyUrl) {
+        return await new Promise((resolve, reject) => {
+          const t = setTimeout(() => resolve(jsonRes(200, { winner: "primary" })), 5000);
+          opts?.signal?.addEventListener("abort", () => {
+            primaryAborted = true;
+            clearTimeout(t);
+            reject(opts.signal.reason || new Error("aborted"));
+          }, { once: true });
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return jsonRes(200, { winner: "hedge" });
+    }, { proxyCapable: true });
+
+    const startedAt = Date.now();
+    const res = await proxyAwareFetch(
+      "https://hedge.example.test/v1/chat/completions",
+      { method: "POST", body: "{}", stream: true, directFetch: hedgeFetch },
+      { proxyIntended: true, directActive: false, candidateProxies: candidates, hedgeDelayMs: 60 }
+    );
+    const elapsed = Date.now() - startedAt;
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ winner: "hedge" });
+    expect(primaryAborted).toBe(true);
+    expect(elapsed).toBeLessThan(1500);
+  });
+
+  it("keeps BaseExecutor fail-fast when proxyFailure.singleFlightSkipped is true", async () => {
+    const exec = new BaseExecutor("test-sf", { baseUrl: "https://sf-exec.example.test/v1/chat/completions" });
+    let calls = 0;
+    const orig = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => {
+      calls += 1;
+      throw tagProxyFailure(
+        new Error("[ProxyFetch] Skipping duplicate probe; another request is probing sf-exec.example.test"),
+        { singleFlightSkipped: true, candidateCount: 0, lastStatus: 429, uniformStatus: 429 }
+      );
+    });
+    try {
+      await expect(
+        exec.execute({
+          model: "test-model",
+          body: { messages: [] },
+          stream: false,
+          credentials: { apiKey: "k" },
+        })
+      ).rejects.toThrow(/Skipping duplicate probe/);
+      expect(calls).toBe(1);
+    } finally {
+      globalThis.fetch = orig;
+    }
+  });
+
+  it("sorts mixed rotating/static candidates transitively by latency when proxySource is omitted", async () => {
+    const candidates = [
+      { proxyUrl: "http://127.0.0.1:49401", id: "tr-a", rotateLink: "http://rot.invalid/a", lastLatencyMs: 2500 },
+      { proxyUrl: "http://127.0.0.1:49402", id: "tr-b", rotateLink: "", lastLatencyMs: 2500 },
+      { proxyUrl: "http://127.0.0.1:49403", id: "tr-c", rotateLink: "http://rot.invalid/c", lastLatencyMs: 100 },
+    ];
+    const seen = [];
+    const okFetch = Object.assign(async (_url, _opts, proxyUrl) => {
+      seen.push(proxyUrl);
+      return jsonRes(200);
+    }, { proxyCapable: true });
+
+    await proxyAwareFetch(
+      "https://trans.example.test/v1/chat/completions",
+      { method: "POST", body: "{}", directFetch: okFetch },
+      { proxyIntended: true, directActive: false, candidateProxies: candidates }
+    );
+    expect(seen).toEqual(["http://127.0.0.1:49403"]);
+  });
+
+  it("clears poolLastExhausted on evictProxyDispatcher so full pool is available again", async () => {
+    const candidates = Array.from({ length: 4 }, (_, i) => ({
+      proxyUrl: `http://127.0.0.1:${49501 + i}`,
+      id: `ev${i + 1}`,
+      rotateLink: "",
+    }));
+    const failAll = Object.assign(async () => jsonRes(429), { proxyCapable: true });
+    await expect(
+      proxyAwareFetch(
+        "https://evpool.example.test/v1/chat/completions",
+        { method: "POST", body: "{}", directFetch: failAll },
+        { proxyIntended: true, directActive: false, candidateProxies: candidates, proxyRotateStatuses: [429] }
+      )
+    ).rejects.toThrow(/All 4 configured proxies failed/);
+
+    evictProxyDispatcher(candidates[0].proxyUrl);
+
+    const seen = [];
+    const failAgain = Object.assign(async (_url, _opts, proxyUrl) => {
+      seen.push(proxyUrl);
+      return jsonRes(429);
+    }, { proxyCapable: true });
+    await expect(
+      proxyAwareFetch(
+        "https://evpool.example.test/v1/chat/completions",
+        { method: "POST", body: "{}", directFetch: failAgain },
+        { proxyIntended: true, directActive: false, candidateProxies: candidates, proxyRotateStatuses: [429] }
+      )
+    ).rejects.toThrow(/All 4 configured proxies failed/);
+    expect(seen).toHaveLength(4);
+  });
+
+  it("does not mark poolLastExhausted when all failures are local OpencodeTlsUnavailableError", async () => {
+    const candidates = Array.from({ length: 4 }, (_, i) => ({
+      proxyUrl: `http://127.0.0.1:${49601 + i}`,
+      id: `loc${i + 1}`,
+      rotateLink: "",
+    }));
+    const depFail = Object.assign(async () => {
+      const err = new Error("wreq-js missing");
+      err.name = "OpencodeTlsUnavailableError";
+      throw err;
+    }, { proxyCapable: true });
+
+    await expect(
+      proxyAwareFetch(
+        "https://localdep.example.test/v1/chat/completions",
+        { method: "POST", body: "{}", directFetch: depFail },
+        { proxyIntended: true, directActive: false, candidateProxies: candidates }
+      )
+    ).rejects.toThrow(/All 4 configured proxies failed/);
+
+    const seen = [];
+    const secondRun = Object.assign(async (_url, _opts, proxyUrl) => {
+      seen.push(proxyUrl);
+      return jsonRes(200);
+    }, { proxyCapable: true });
+    await proxyAwareFetch(
+      "https://localdep.example.test/v1/chat/completions",
+      { method: "POST", body: "{}", directFetch: secondRun },
+      { proxyIntended: true, directActive: false, candidateProxies: candidates }
+    );
+    expect(seen).toEqual([candidates[0].proxyUrl]);
+  });
+
+  it("prefers newer DB lastLatencyAt over stale in-memory live latency and ignores null", async () => {
+    const futureIso = new Date(Date.now() + 60_000).toISOString();
+    if (!(globalThis.__trouterProxyRoutingLatency instanceof Map)) {
+      globalThis.__trouterProxyRoutingLatency = new Map();
+    }
+    globalThis.__trouterProxyRoutingLatency.set("ts-a", { ms: 3000, at: new Date().toISOString() });
+    const candidates = [
+      { proxyUrl: "http://127.0.0.1:49701", id: "ts-a", rotateLink: "", lastLatencyMs: 120, lastLatencyAt: futureIso },
+      { proxyUrl: "http://127.0.0.1:49702", id: "ts-b", rotateLink: "", lastLatencyMs: 900, lastLatencyAt: futureIso },
+    ];
+    const seen = [];
+    const okFetch = Object.assign(async (_url, _opts, proxyUrl) => {
+      seen.push(proxyUrl);
+      return jsonRes(200);
+    }, { proxyCapable: true });
+
+    await proxyAwareFetch(
+      "https://ts.example.test/v1/chat/completions",
+      { method: "POST", body: "{}", directFetch: okFetch },
+      { proxyIntended: true, directActive: false, candidateProxies: candidates }
+    );
+    expect(seen).toEqual(["http://127.0.0.1:49701"]);
+
+    // Null DB latency with newer timestamp must NOT coerce to 0ms and override real routing latency.
+    globalThis.__trouterProxyRoutingLatency.set("ts-null-slow", { ms: 1800, at: new Date().toISOString() });
+    const nullSeen = [];
+    const nullOk = Object.assign(async (_url, _opts, proxyUrl) => {
+      nullSeen.push(proxyUrl);
+      return jsonRes(200);
+    }, { proxyCapable: true });
+    await proxyAwareFetch(
+      "https://ts-null.example.test/v1/chat/completions",
+      { method: "POST", body: "{}", directFetch: nullOk },
+      {
+        proxyIntended: true,
+        directActive: false,
+        candidateProxies: [
+          { proxyUrl: "http://127.0.0.1:49711", id: "ts-null-slow", rotateLink: "", lastLatencyMs: null, lastTestedAt: futureIso },
+          { proxyUrl: "http://127.0.0.1:49712", id: "ts-null-fast", rotateLink: "", lastLatencyMs: 150, lastTestedAt: futureIso },
+        ],
+      }
+    );
+    expect(nullSeen).toEqual(["http://127.0.0.1:49712"]);
+  });
+
+  it("preserves candidateProxies[0] when rotateStrategy is round-robin", async () => {
+    const candidates = [
+      { proxyUrl: "http://127.0.0.1:49801", id: "rr-slow", rotateLink: "", lastLatencyMs: 1800 },
+      { proxyUrl: "http://127.0.0.1:49802", id: "rr-fast", rotateLink: "", lastLatencyMs: 120 },
+    ];
+    const seen = [];
+    const okFetch = Object.assign(async (_url, _opts, proxyUrl) => {
+      seen.push(proxyUrl);
+      return jsonRes(200);
+    }, { proxyCapable: true });
+
+    await proxyAwareFetch(
+      "https://rr.example.test/v1/chat/completions",
+      { method: "POST", body: "{}", directFetch: okFetch },
+      { proxyIntended: true, directActive: false, rotateStrategy: "round-robin", candidateProxies: candidates }
+    );
+    expect(seen).toEqual(["http://127.0.0.1:49801"]);
+  });
+
+  it("isolates single-flight pool exhaustion between disjoint proxy pools on the same host", async () => {
+    const poolA = [
+      { proxyUrl: "http://127.0.0.1:49901", id: "pa1", rotateLink: "" },
+      { proxyUrl: "http://127.0.0.1:49902", id: "pa2", rotateLink: "" },
+      { proxyUrl: "http://127.0.0.1:49903", id: "pa3", rotateLink: "" },
+    ];
+    const poolB = [
+      { proxyUrl: "http://127.0.0.1:49911", id: "pb1", rotateLink: "" },
+      { proxyUrl: "http://127.0.0.1:49912", id: "pb2", rotateLink: "" },
+      { proxyUrl: "http://127.0.0.1:49913", id: "pb3", rotateLink: "" },
+    ];
+    const failA = Object.assign(async () => jsonRes(429), { proxyCapable: true });
+    await expect(
+      proxyAwareFetch(
+        "https://disjoint.example.test/v1/chat/completions",
+        { method: "POST", body: "{}", directFetch: failA },
+        { proxyIntended: true, directActive: false, candidateProxies: poolA, proxyRotateStatuses: [429] }
+      )
+    ).rejects.toThrow(/All 3 configured proxies failed/);
+
+    const seenB = [];
+    const okB = Object.assign(async (_url, _opts, proxyUrl) => {
+      seenB.push(proxyUrl);
+      return jsonRes(200);
+    }, { proxyCapable: true });
+    const resB = await proxyAwareFetch(
+      "https://disjoint.example.test/v1/chat/completions",
+      { method: "POST", body: "{}", directFetch: okB },
+      { proxyIntended: true, directActive: false, candidateProxies: poolB, proxyRotateStatuses: [429] }
+    );
+    expect(resB.status).toBe(200);
+    expect(seenB).toEqual([poolB[0].proxyUrl]);
+  });
+
+  it("does not hedge into a cooling-down candidate", async () => {
+    const candidates = [
+      { proxyUrl: "http://127.0.0.1:49921", id: "hc1", rotateLink: "" },
+      { proxyUrl: "http://127.0.0.1:49922", id: "hc2", rotateLink: "" },
+    ];
+    // Cool down hc2 first by returning 429 on hc2 (while hc1 succeeds later).
+    const seed = Object.assign(async (_url, _opts, proxyUrl) => {
+      if (proxyUrl === candidates[1].proxyUrl) return jsonRes(429);
+      return jsonRes(200);
+    }, { proxyCapable: true });
+    await proxyAwareFetch(
+      "https://hcool.example.test/v1/chat/completions",
+      { method: "POST", body: "{}", directFetch: seed },
+      { proxyIntended: true, directActive: false, candidateProxies: [candidates[1], candidates[0]], proxyRotateStatuses: [429] }
+    );
+
+    // Now hc1 is healthy and hc2 is cooling down: slow hc1 (> hedgeDelayMs) must NOT hedge to hc2.
+    const seen = [];
+    const slowPrimary = Object.assign(async (_url, _opts, proxyUrl) => {
+      seen.push(proxyUrl);
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      return jsonRes(200, { ok: true });
+    }, { proxyCapable: true });
+    const res = await proxyAwareFetch(
+      "https://hcool.example.test/v1/chat/completions",
+      { method: "POST", body: "{}", stream: true, directFetch: slowPrimary },
+      { proxyIntended: true, directActive: false, candidateProxies: candidates, hedgeDelayMs: 40 }
+    );
+    expect(res.status).toBe(200);
+    expect(seen).toEqual([candidates[0].proxyUrl]);
+  });
+
+  it("evicts poolLastExhausted for a proxy outside the 2-candidate probe slice", async () => {
+    const candidates = Array.from({ length: 4 }, (_, i) => ({
+      proxyUrl: `http://127.0.0.1:${49931 + i}`,
+      id: `sl${i + 1}`,
+      rotateLink: "",
+    }));
+    const fail429 = Object.assign(async () => jsonRes(429), { proxyCapable: true });
+    // Full sweep exhausts all 4 and marks poolLastExhausted.
+    await expect(
+      proxyAwareFetch(
+        "https://slice-evict.example.test/v1/chat/completions",
+        { method: "POST", body: "{}", directFetch: fail429 },
+        { proxyIntended: true, directActive: false, candidateProxies: candidates, proxyRotateStatuses: [429] }
+      )
+    ).rejects.toThrow(/All 4 configured proxies failed/);
+
+    // Single-flight probe only tries 2 and fails; must NOT shrink proxyKeys or erase fullPoolProxyKeys.
+    await expect(
+      proxyAwareFetch(
+        "https://slice-evict.example.test/v1/chat/completions",
+        { method: "POST", body: "{}", directFetch: fail429 },
+        { proxyIntended: true, directActive: false, candidateProxies: candidates, proxyRotateStatuses: [429] }
+      )
+    ).rejects.toThrow(/All 2 configured proxies failed/);
+
+    // Evicting the 4th proxy (outside the 2-proxy probe slice) must clear poolLastExhausted.
+    evictProxyDispatcher(candidates[3].proxyUrl);
+
+    const seen = [];
+    const failCount = Object.assign(async (_url, _opts, proxyUrl) => {
+      seen.push(proxyUrl);
+      return jsonRes(429);
+    }, { proxyCapable: true });
+    await expect(
+      proxyAwareFetch(
+        "https://slice-evict.example.test/v1/chat/completions",
+        { method: "POST", body: "{}", directFetch: failCount },
+        { proxyIntended: true, directActive: false, candidateProxies: candidates, proxyRotateStatuses: [429] }
+      )
+    ).rejects.toThrow(/All 4 configured proxies failed/);
+    expect(seen).toHaveLength(4);
   });
 });

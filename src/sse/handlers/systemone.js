@@ -11,6 +11,7 @@ import { getModelInfo } from "../services/model.js";
 import { getKeyAccessContext, enforceKeyAccess } from "../services/keyAccess.js";
 import { handleSystemoneCore, validateSystemonePayload } from "open-sse/handlers/systemoneCore.js";
 import { handleComboChat } from "open-sse/services/combo.js";
+import { noteLeastBusyRelease } from "open-sse/services/leastBusy.js";
 import REGISTRY from "open-sse/providers/registry/index.js";
 import { errorResponse } from "open-sse/utils/error.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
@@ -229,6 +230,17 @@ async function handleSingleSystemone(body, modelStr, { apiKey, settings, preferr
       return result.response;
     }
 
+    // Single-flight probe skipped: do not penalize or rotate accounts that never
+    // sent a request upstream; return immediately so combo/model fallback proceeds.
+    if (result.singleFlightSkipped === true) {
+      if (credentials.connectionId && credentials.connectionId !== "noauth") {
+        noteLeastBusyRelease(credentials.connectionId, true);
+      }
+      return result.response;
+    }
+
+    const effectiveStatus = result.upstreamStatus ?? result.status;
+    const skipAuthQuarantine = result.proxyExhausted === true;
     const recorded = !providerTest && await recordModelCooldown({
       provider, model, connectionId: credentials.connectionId, kind: "systemone", result,
       upstreamModelId: customUpstreamModelId, payloadShape: !body.questions && body.fields ? "fields" : "questions",
@@ -237,16 +249,20 @@ async function handleSingleSystemone(body, modelStr, { apiKey, settings, preferr
     if (recorded) {
       lastUpstreamResponse = result.response;
       try {
-        await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, null, {
+        await markAccountUnavailable(credentials.connectionId, effectiveStatus, result.error, provider, model, null, {
           skipModelLock: true,
           skipAutoRecovery: true,
           forceBookkeeping: true,
+          ...(skipAuthQuarantine ? { skipAuthQuarantine: true } : {}),
         });
       } catch (err) {
         log.warn("AUTH", `cooldown bookkeeping failed for ${credentials.connectionId}: ${err?.message || err}`);
       }
     }
-    const shouldFallback = recorded || (await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model)).shouldFallback;
+    const shouldFallback = recorded || (await markAccountUnavailable(
+      credentials.connectionId, effectiveStatus, result.error, provider, model, null,
+      skipAuthQuarantine ? { skipAuthQuarantine: true } : undefined,
+    )).shouldFallback;
 
     if (shouldFallback) {
       log.warn("AUTH", `Account ${credentials.connectionName} unavailable (${result.status}), trying fallback`);

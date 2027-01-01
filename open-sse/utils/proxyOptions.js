@@ -18,7 +18,15 @@ export function buildCredentialProxyOptions(credentials, provider) {
     rotateLink: credentials?.providerSpecificData?.rotateLink || "",
     proxyPool: credentials?.providerSpecificData?.proxyPool || null,
     proxyIntended: credentials?.providerSpecificData?.proxyIntended === true,
+    proxySource: credentials?.providerSpecificData?.proxySource || credentials?.proxySource || null,
+    rotateStrategy: credentials?.providerSpecificData?.rotateStrategy || credentials?.rotateStrategy || null,
     candidateProxies: credentials?.providerSpecificData?.candidateProxies || null,
+    ...(typeof (credentials?.providerSpecificData?.latencyAware ?? credentials?.latencyAware) === "boolean"
+      ? { latencyAware: credentials?.providerSpecificData?.latencyAware ?? credentials?.latencyAware }
+      : {}),
+    ...(Number(credentials?.providerSpecificData?.hedgeDelayMs ?? credentials?.hedgeDelayMs) > 0
+      ? { hedgeDelayMs: Number(credentials?.providerSpecificData?.hedgeDelayMs ?? credentials?.hedgeDelayMs) }
+      : {}),
     // Which upstream statuses rotate the pool (resolveProxyRotateStatuses owns
     // the parsing + defaults). Also carried on the credential root by auth.js.
     proxyRotateStatuses:

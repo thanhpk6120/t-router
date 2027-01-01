@@ -57,7 +57,7 @@ describe("proxy fallback first-token policy", () => {
     expect(proxyFallbackTimeoutMsForOverride({ rotateStrategy: "round-robin" })).toBe(0);
   });
 
-  it("aborts a proxy that only emits SSE metadata, marks it errored, and falls back to the next proxy", async () => {
+  it("aborts a proxy that only emits SSE metadata without marking healthy pool testStatus=error and falls back to the next proxy", async () => {
     const original = globalThis.fetch;
     let attempts = 0;
     globalThis.fetch = vi.fn(async () => {
@@ -82,12 +82,42 @@ describe("proxy fallback first-token policy", () => {
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ ok: true });
       expect(attempts).toBe(2);
+      // Post-headers TTFT stall must not flip a healthy proxy pool to persistent testStatus="error".
+      expect(mockUpdateProxyPool).not.toHaveBeenCalled();
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it("marks pool testStatus=error when proxy times out before response headers (phase=connect)", async () => {
+    const original = globalThis.fetch;
+    let attempts = 0;
+    globalThis.fetch = vi.fn(async (_url, opts) => {
+      attempts += 1;
+      if (attempts === 1) {
+        return await new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener("abort", () => reject(opts.signal.reason || new Error("fetch connect timeout")), { once: true });
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    try {
+      const res = await proxyAwareFetch("https://api.example.com/v1/chat", { method: "POST", stream: true }, {
+        proxyIntended: true,
+        directActive: false,
+        proxyFallbackTimeoutMs: 60,
+        candidateProxies: CANDIDATES,
+      });
+      expect(res.status).toBe(200);
+      expect(attempts).toBe(2);
       expect(mockUpdateProxyPool).toHaveBeenCalledWith("p1", expect.objectContaining({
         testStatus: "error",
         firstTokenTimeout: true,
         lastError: expect.stringContaining("First-token timeout"),
       }));
-      expect(mockUpdateProxyPool).not.toHaveBeenCalledWith("p2", expect.anything());
     } finally {
       globalThis.fetch = original;
     }
