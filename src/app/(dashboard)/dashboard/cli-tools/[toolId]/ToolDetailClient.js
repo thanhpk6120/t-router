@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { CardSkeleton } from "@/shared/components";
 import { CLI_TOOLS } from "@/shared/constants/cliTools";
+import { toCliKeyOption } from "@/shared/utils/maskApiKey";
 import { getModelsByProviderId, PROVIDER_ID_TO_ALIAS } from "@/shared/constants/models";
 import {
   ClaudeToolCard, CodexToolCard, DroidToolCard, OpenClawToolCard,
@@ -54,7 +55,7 @@ export default function ToolDetailClient({ toolId, machineId }) {
         }
         if (keysRes.ok) {
           const data = await keysRes.json();
-          setApiKeys((data.keys || []).filter((k) => k?.key));
+          setApiKeys((data.keys || []).map(toCliKeyOption).filter((k) => k?.key));
         }
       } catch (error) {
         console.log("Error loading tool data:", error);

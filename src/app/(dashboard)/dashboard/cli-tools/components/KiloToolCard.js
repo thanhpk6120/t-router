@@ -6,6 +6,7 @@ import Image from "next/image";
 import BaseUrlSelect from "./BaseUrlSelect";
 import { rememberEndpoint } from "./cliEndpointPresets";
 import ApiKeySelect from "./ApiKeySelect";
+import { useRevealedApiKey } from "@/shared/hooks/useRevealedApiKey";
 import { matchKnownEndpoint } from "./cliEndpointMatch";
 
 export default function KiloToolCard({ tool, isExpanded, onToggle, baseUrl, apiKeys, activeProviders, cloudEnabled, initialStatus, tunnelEnabled, tunnelPublicUrl, tailscaleEnabled, tailscaleUrl }) {
@@ -16,6 +17,7 @@ export default function KiloToolCard({ tool, isExpanded, onToggle, baseUrl, apiK
   const [message, setMessage] = useState(null);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [selectedApiKey, setSelectedApiKey] = useState("");
+  const manualApiKey = useRevealedApiKey(selectedApiKey);
   const [selectedModel, setSelectedModel] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
   const [modelAliases, setModelAliases] = useState({});
@@ -124,8 +126,8 @@ export default function KiloToolCard({ tool, isExpanded, onToggle, baseUrl, apiK
   };
 
   const getManualConfigs = () => {
-    const keyToUse = (selectedApiKey && selectedApiKey.trim())
-      ? selectedApiKey
+    const keyToUse = (manualApiKey && manualApiKey.trim())
+      ? manualApiKey
       : (!cloudEnabled ? "sk_trouter" : "<API_KEY_FROM_DASHBOARD>");
 
     return [{

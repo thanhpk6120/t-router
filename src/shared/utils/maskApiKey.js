@@ -45,6 +45,22 @@ export function toMaskedApiKeyRecord(record) {
 }
 
 /**
+ * Dashboard select option for a key record. Legacy plaintext keys keep their
+ * raw value; hashed-at-rest keys get a `key:<id>` reference the cli-tools
+ * routes resolve server-side (resolveCliApiKey) — never the stored hash.
+ */
+export function toCliKeyOption(record) {
+  if (!record || typeof record !== "object") return record;
+  const ref = record.key || (record.id ? `key:${record.id}` : null);
+  const label = record.keyMasked || ref;
+  return {
+    ...record,
+    key: ref,
+    label: record.name ? `${record.name} (${label})` : label,
+  };
+}
+
+/**
  * Format a key record for authenticated dashboard `/api/keys` responses.
  * Returns `key` for retrievable plaintext keys so view/copy works, while
  * never leaking a stored `sha256:...` digest into `key` (`key: null, isHashed: true`).

@@ -7,6 +7,7 @@ import Image from "next/image";
 import BaseUrlSelect from "./BaseUrlSelect";
 import { rememberEndpoint, readPresets } from "./cliEndpointPresets";
 import ApiKeySelect from "./ApiKeySelect";
+import { useRevealedApiKey } from "@/shared/hooks/useRevealedApiKey";
 import { matchKnownEndpoint } from "./cliEndpointMatch";
 import { CLI_TOOLS } from "@/shared/constants/cliTools";
 
@@ -34,6 +35,7 @@ export default function HermesToolCard({
   const [restoring, setRestoring] = useState(false);
   const [message, setMessage] = useState(null);
   const [selectedApiKey, setSelectedApiKey] = useState("");
+  const manualApiKey = useRevealedApiKey(selectedApiKey);
   const [selectedModel, setSelectedModel] = useState("");
   const [roleModels, setRoleModels] = useState({});
   const [modalTarget, setModalTarget] = useState("default");
@@ -339,8 +341,8 @@ export default function HermesToolCard({
   };
 
   const getManualConfigs = () => {
-    const keyToUse = (selectedApiKey && selectedApiKey.trim())
-      ? selectedApiKey
+    const keyToUse = (manualApiKey && manualApiKey.trim())
+      ? manualApiKey
       : (!cloudEnabled ? "sk_9router" : "<API_KEY_FROM_DASHBOARD>");
 
     const base = getEffectiveBaseUrl();

@@ -143,7 +143,9 @@ export function InjectionTester() {
         const r = await fetch("/api/keys");
         const d = await r.json();
         const rawList = Array.isArray(d?.keys) ? d.keys : Array.isArray(d) ? d : [];
-        const list = rawList.filter((k) => k?.key);
+        // /api/prompt-injection/test runs server-side by keyId — hashed-at-rest
+        // keys have `key: null` here, so only the id matters.
+        const list = rawList.filter((k) => k?.id);
         setKeys(list);
         if (list.length) setKeyId(list[0].id);
       } catch { /* the selects just stay empty */ }

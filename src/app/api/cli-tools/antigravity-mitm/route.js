@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { resolveCliApiKey } from "../resolveApiKey.js";
 import { apiErrorResponse } from "@/lib/apiError";
 import {
   getMitmStatus,
@@ -94,15 +95,16 @@ export async function GET() {
 // POST - Start MITM server (cert + server, no DNS)
 export async function POST(request) {
   try {
-    const { apiKey, sudoPassword, mitmRouterBaseUrl, forceKillPort443 } = await request.json();
+    const { apiKey: rawApiKey, sudoPassword, mitmRouterBaseUrl, forceKillPort443 } = await request.json();
     const pwd = getPassword(sudoPassword) || await loadEncryptedPassword() || "";
 
-    if (!apiKey || requiresSudoPassword(pwd)) {
+    if (!rawApiKey || requiresSudoPassword(pwd)) {
       return NextResponse.json(
-        { error: !apiKey ? "Missing apiKey" : "Missing sudoPassword" },
+        { error: !rawApiKey ? "Missing apiKey" : "Missing sudoPassword" },
         { status: 400 }
       );
     }
+    const apiKey = await resolveCliApiKey(rawApiKey);
 
     if (!checkPrivilege(pwd)) {
       return NextResponse.json(

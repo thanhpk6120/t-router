@@ -6,6 +6,7 @@ import Image from "next/image";
 import BaseUrlSelect from "./BaseUrlSelect";
 import { rememberEndpoint } from "./cliEndpointPresets";
 import ApiKeySelect from "./ApiKeySelect";
+import { useRevealedApiKey } from "@/shared/hooks/useRevealedApiKey";
 import { matchKnownEndpoint } from "./cliEndpointMatch";
 
 export default function OpenClawToolCard({
@@ -29,6 +30,7 @@ export default function OpenClawToolCard({
   const [restoring, setRestoring] = useState(false);
   const [message, setMessage] = useState(null);
   const [selectedApiKey, setSelectedApiKey] = useState("");
+  const manualApiKey = useRevealedApiKey(selectedApiKey);
   const [selectedModel, setSelectedModel] = useState("");
   const [agentModels, setAgentModels] = useState({}); // { [agentId]: modelId }
   const [agentModalFor, setAgentModalFor] = useState(null); // agentId opening modal
@@ -195,8 +197,8 @@ export default function OpenClawToolCard({
   };
 
   const getManualConfigs = () => {
-    const keyToUse = (selectedApiKey && selectedApiKey.trim())
-      ? selectedApiKey
+    const keyToUse = (manualApiKey && manualApiKey.trim())
+      ? manualApiKey
       : (!cloudEnabled ? "sk_trouter" : "<API_KEY_FROM_DASHBOARD>");
 
     const settingsContent = {

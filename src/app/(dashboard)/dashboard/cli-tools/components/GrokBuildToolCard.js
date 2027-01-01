@@ -7,6 +7,7 @@ import Image from "next/image";
 import BaseUrlSelect from "./BaseUrlSelect";
 import { rememberEndpoint } from "./cliEndpointPresets";
 import ApiKeySelect from "./ApiKeySelect";
+import { useRevealedApiKey } from "@/shared/hooks/useRevealedApiKey";
 import { matchKnownEndpoint } from "./cliEndpointMatch";
 
 const ENDPOINT = "/api/cli-tools/grok-build-settings";
@@ -88,6 +89,7 @@ export default function GrokBuildToolCard({
   const [restoring, setRestoring] = useState(false);
   const [message, setMessage] = useState(null);
   const [selectedApiKey, setSelectedApiKey] = useState(apiKeys?.[0]?.key || "");
+  const manualApiKey = useRevealedApiKey(selectedApiKey);
   const [selectedModel, setSelectedModel] = useState(initialModel);
   const [subagentModels, setSubagentModels] = useState(initialSubagents);
   const [modelTarget, setModelTarget] = useState(null); // "main" or subagent type
@@ -231,7 +233,7 @@ export default function GrokBuildToolCard({
   };
 
   const getManualConfigs = () => {
-    const keyToUse = selectedApiKey?.trim()
+    const keyToUse = manualApiKey?.trim()
       || (!cloudEnabled ? "sk_trouter" : "<API_KEY_FROM_DASHBOARD>");
     const baseUrl = getEffectiveBaseUrl();
     const mainModel = selectedModel || "provider/model-id";

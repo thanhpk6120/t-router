@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { MITM_TOOLS } from "@/shared/constants/cliTools";
+import { toCliKeyOption } from "@/shared/utils/maskApiKey";
 import { getModelsByProviderId } from "@/shared/constants/models";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 import { MitmServerCard, MitmToolCard } from "@/app/(dashboard)/dashboard/cli-tools/components";
@@ -36,7 +37,7 @@ export default function MitmPageClient() {
       const res = await fetch("/api/keys");
       if (res.ok) {
         const data = await res.json();
-        setApiKeys((data.keys || []).filter((k) => k?.key));
+        setApiKeys((data.keys || []).map(toCliKeyOption).filter((k) => k?.key));
       }
     } catch { /* ignore */ }
   };

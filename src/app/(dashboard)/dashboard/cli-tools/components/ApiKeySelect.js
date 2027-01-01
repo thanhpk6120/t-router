@@ -25,7 +25,7 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], cloudEnabl
 
   const options = useMemo(
     () => [
-      ...usableApiKeys.map((k) => ({ value: k.key, label: k.key })),
+      ...usableApiKeys.map((k) => ({ value: k.key, label: k.label || k.key })),
       ...savedKeys.map((p) => ({ value: `saved:${p.name}`, label: p.key, url: p.key, saved: true })),
       { value: CUSTOM_VALUE, label: "Custom...", url: "" },
     ],

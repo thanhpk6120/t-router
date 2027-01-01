@@ -156,8 +156,9 @@ export async function getApiKeyById(id) {
 // Reveal (Appsheet complaint 2026-11-21): read the encrypted copy of a
 // key's raw value. Returns null when the key predates the keyEnc column
 // (unrecoverable) or no credential key is configured. Only the
-// dashboard-gated POST /api/keys/[id]/reveal may call this — never a
-// list/read route, never an API-key-authenticated caller.
+// dashboard-gated POST /api/keys/[id]/reveal and the dashboard-gated
+// resolveCliApiKey (which logs an api-key-revealed admin event) may call
+// this — never a list/read route, never an API-key-authenticated caller.
 export async function getApiKeyEncById(id) {
   const db = await getAdapter();
   recoverLegacyKeyEnvelopes(db);

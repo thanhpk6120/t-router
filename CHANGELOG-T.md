@@ -7,6 +7,12 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.6.5-pro.43-t.9 (2027-01-02)
+
+- **Restored API key lists across dashboard after hashing-at-rest (`/api/keys` now returns `key: null` for `sha256:` keys):** Injection tester (`InjectExtras.js`) filters by `k?.id` (its `/api/prompt-injection/test` endpoint is server-side by `keyId`); Injector key lists, CLI Tools and MITM pages no longer filter `k?.key`, so all hashed keys appear again instead of "No keys found".
+- **`key:<id>` reference + server-side resolution for CLI Tools (`resolveApiKey.js`):** Dashboard select options carry a `key:<id>` reference with a `name (********last4)` label (real keys cannot contain `:`). `resolveCliApiKey` decrypts the stored envelope, logs an `api-key-revealed` admin event, and falls back to the internal service token when the envelope is missing/undecryptable — the literal reference is never written into a tool config. Wired into all 10 routes previously taking `apiKey` verbatim (`antigravity-mitm`, `claude-settings`, `cline`, `codex`, `cowork`, `droid`, `hermes`, `jcode`, `kilo`, `openclaw`); `claude-settings` resolves only after confirming the existing token is not kept.
+- **Lazy key reveal for manual-config previews and media snippets:** New `useRevealedApiKey` hook reveals only the selected hashed key via `POST /api/keys/:id/reveal` (memoized per page session, failures evicted for retry, unresolved returns `""` so cards show their placeholder instead of the raw reference), wired into all 15 CLI tool cards; media example cards and the combo page use `fetchFirstApiKey()`.
+
 ## 0.6.5-pro.43-t.8 (2027-01-01)
 
 - **Single-flight / coalesced probe (`open-sse/utils/proxyFetch.js`, `open-sse/executors/base.js`, `src/sse/handlers/chat.js`, `src/sse/handlers/systemone.js`):** When an entire static proxy pool is cooling down or just expired, only 1 request probes up to 2 candidates while concurrent requests fail-fast immediately with `singleFlightSkipped: true` (skipping `BaseExecutor` `502` retries, releasing `least-busy` slots neutrally, and avoiding cross-model `modelCooldown` pollution on shared hosts). `poolLastExhausted` is keyed by `candidateSetKey`, retains `fullPoolProxyKeys` for `evictProxyDispatcher`, respects short `Retry-After` TTLs, and refreshes with a short `<= 15s` coalesce window on failed 2-proxy probes.

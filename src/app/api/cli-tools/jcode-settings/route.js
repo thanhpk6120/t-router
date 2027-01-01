@@ -1,6 +1,7 @@
 "use server";
 
 import { NextResponse } from "next/server";
+import { resolveCliApiKey } from "../resolveApiKey.js";
 import { apiErrorResponse } from "@/lib/apiError";
 import fs from "fs/promises";
 import path from "path";
@@ -131,14 +132,15 @@ export async function GET() {
 
 export async function POST(request) {
   try {
-    const { baseUrl, apiKey, models } = await request.json();
+    const { baseUrl, apiKey: rawApiKey, models } = await request.json();
 
-    if (!baseUrl || !apiKey) {
+    if (!baseUrl || !rawApiKey) {
       return NextResponse.json(
         { error: "baseUrl and apiKey are required" },
         { status: 400 }
       );
     }
+    const apiKey = await resolveCliApiKey(rawApiKey);
 
     const normalizedBaseUrl = baseUrl.endsWith("/v1")
       ? baseUrl

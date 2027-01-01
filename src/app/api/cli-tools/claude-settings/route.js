@@ -1,6 +1,7 @@
 "use server";
 
 import { NextResponse } from "next/server";
+import { resolveCliApiKey } from "../resolveApiKey.js";
 import { exec } from "child_process";
 import { promisify } from "util";
 import fs from "fs/promises";
@@ -124,14 +125,13 @@ export async function GET() {
 export async function POST(request) {
   try {
     const { env, exaMcpEnabled, autoCompactWindow } = await request.json();
-    
+
     if (!env || typeof env !== "object") {
       return NextResponse.json(
         { error: "Invalid env object" },
         { status: 400 }
       );
     }
-
     const settingsPath = getClaudeSettingsPath();
     const claudeDir = path.dirname(settingsPath);
 
@@ -159,6 +159,10 @@ export async function POST(request) {
     // Keep an existing token (real key or earlier config); only add when absent — Reset clears it.
     if (currentSettings.env?.ANTHROPIC_AUTH_TOKEN) {
       delete env.ANTHROPIC_AUTH_TOKEN;
+    }
+    // Resolve a `key:<id>` reference only when the token is actually written.
+    if (env.ANTHROPIC_AUTH_TOKEN) {
+      env.ANTHROPIC_AUTH_TOKEN = await resolveCliApiKey(env.ANTHROPIC_AUTH_TOKEN);
     }
 
     // Merge new env with existing settings

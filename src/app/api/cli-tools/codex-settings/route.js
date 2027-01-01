@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { resolveCliApiKey } from "../resolveApiKey.js";
 import { exec } from "child_process";
 import { promisify } from "util";
 import fs from "fs/promises";
@@ -109,11 +110,12 @@ export async function GET() {
 // POST - Update T-Router settings (merge with existing config)
 export async function POST(request) {
   try {
-    const { baseUrl, apiKey, model, subagentModel } = await request.json();
-    
-    if (!baseUrl || !apiKey || !model) {
+    const { baseUrl, apiKey: rawApiKey, model, subagentModel } = await request.json();
+
+    if (!baseUrl || !rawApiKey || !model) {
       return NextResponse.json({ error: "baseUrl, apiKey and model are required" }, { status: 400 });
     }
+    const apiKey = await resolveCliApiKey(rawApiKey);
 
     const codexDir = getCodexDir();
     const configPath = getCodexConfigPath();

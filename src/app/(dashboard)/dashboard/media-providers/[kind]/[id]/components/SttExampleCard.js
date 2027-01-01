@@ -6,6 +6,7 @@ import { getProviderAlias } from "@/shared/constants/providers";
 import { getModelKind } from "@/shared/constants/models";
 import { getModelsByProviderId } from "@/shared/constants/models";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
+import { fetchFirstApiKey } from "@/shared/utils/fetchFirstApiKey";
 import { Row } from "./exampleShared";
 
 export function SttExampleCard({ providerId }) {
@@ -41,10 +42,7 @@ export function SttExampleCard({ providerId }) {
 
   useEffect(() => {
     setLocalEndpoint(window.location.origin);
-    fetch("/api/keys")
-      .then((r) => r.json())
-      .then((d) => { setApiKey((d.keys || []).find((k) => k.isActive !== false && k?.key)?.key || ""); })
-      .catch(() => {});
+    fetchFirstApiKey().then(setApiKey).catch(() => {});
     fetch("/api/tunnel/status")
       .then((r) => r.json())
       .then((d) => { if (d.publicUrl) setTunnelEndpoint(d.publicUrl); })

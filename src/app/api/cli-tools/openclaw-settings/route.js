@@ -1,6 +1,7 @@
 "use server";
 
 import { NextResponse } from "next/server";
+import { resolveCliApiKey } from "../resolveApiKey.js";
 import { exec } from "child_process";
 import { promisify } from "util";
 import fs from "fs/promises";
@@ -138,11 +139,12 @@ const writeAgentModels = async (agentDir, model, baseUrl, apiKey) => {
 export async function POST(request) {
   try {
     // agentModels: { [agentId]: modelId } for per-agent override
-    const { baseUrl, apiKey, model, agentModels = {} } = await request.json();
-    
+    const { baseUrl, apiKey: rawApiKey, model, agentModels = {} } = await request.json();
+
     if (!baseUrl || !model) {
       return NextResponse.json({ error: "baseUrl and model are required" }, { status: 400 });
     }
+    const apiKey = rawApiKey ? await resolveCliApiKey(rawApiKey) : "";
 
     const openclawDir = getOpenClawDir();
     const settingsPath = getOpenClawSettingsPath();
