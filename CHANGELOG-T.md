@@ -7,6 +7,10 @@ Upstream changelogs (`CHANGELOG.md` and `CHANGELOG-PRO.md`) are kept intact for 
 
 ---
 
+## 0.6.5-pro.43-t.10 (2027-01-02)
+
+- **Fixed Console Log rendering (`src/lib/logLineParse.js`):** `consoleLogBuffer` stores/streams `{ line, level }` entries, but `parseConsoleLine` stringified them to `[object Object]`, so `/dashboard/console-log` showed rows reading "object Object" with no time/tag/level. The parser now reads the `line` field of entry objects (plain strings still work); added a unit test for the buffered-entry shape.
+
 ## 0.6.5-pro.43-t.9 (2027-01-02)
 
 - **Restored API key lists across dashboard after hashing-at-rest (`/api/keys` now returns `key: null` for `sha256:` keys):** Injection tester (`InjectExtras.js`) filters by `k?.id` (its `/api/prompt-injection/test` endpoint is server-side by `keyId`); Injector key lists, CLI Tools and MITM pages no longer filter `k?.key`, so all hashed keys appear again instead of "No keys found".

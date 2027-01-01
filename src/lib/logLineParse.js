@@ -33,7 +33,11 @@ const SYMBOL_TAGS = {
 };
 
 export function parseConsoleLine(raw) {
-  const line = String(raw ?? "");
+  // consoleLogBuffer stores/streams `{ line, level }`; the Console Log panel
+  // passes those entries straight through. Read the text field so they do
+  // not render as "[object Object]".
+  const text = raw && typeof raw === "object" && typeof raw.line === "string" ? raw.line : raw;
+  const line = String(text ?? "");
   let rest = line.trim();
   let time = "";
 

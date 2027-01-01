@@ -71,4 +71,12 @@ describe("parseConsoleLine", () => {
     expect(p.tag).toBe("");
     expect(p.message).toBe("✓ Ready in 123ms");
   });
+
+  it("parses buffered { line, level } entries from consoleLogBuffer", () => {
+    const p = parseConsoleLine({ line: "[18:43:08] 🟢 ⚙ prompt injected: DeepSeek", level: "log" });
+    expect(p.time).toBe("18:43:08");
+    expect(p.dot).toBe("#22c55e");
+    expect(p.tag).toBe("PRO");
+    expect(p.message).toBe("prompt injected: DeepSeek");
+  });
 });
